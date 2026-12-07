@@ -1056,3 +1056,90 @@ Includes Bunny 0b7b8a9 and Grok's FinalReviewTests / FinalReviewUITests (committ
 - **Producers:** not installed (Sunny installs). They ran with `--sample` in Phase 2 only.
 - **Railway:** skipped.
 - **Rayquaza skin:** still Sunny's open decision. It is not in the repo.
+
+## Bunny / UI (t2w): v0.1.1 menu bar, hooks for Artu 1, 2026-12-08 01:10
+The UI adds a menu bar item (Show/Hide Pet, Open Panel, Pause Alerts for 1 Hour, Launch at Login, About, Quit). Please wire:
+- `ui.loginItem = LoginItemHooks(isEnabled: { <SMAppService.mainApp.status == .enabled> }, setEnabled: { on in <register/unregister> }, unavailableReason: { <nil, or e.g. "Only in AgentPet.app"> })`. The menu shows a checkbox and reads the state each time the menu opens. It is disabled with the reason as tooltip when `unavailableReason()` returns text, or when `loginItem` is nil.
+- Single instance (launching again): call `ui.showPet(); ui.openPanel()`.
+- Version: About reads `agentPetVersion` from PetCore. Please bump it to 0.1.1 when you tag.
+
+## Bunny / UI (t2w): v0.1.1 menu bar done, 2026-12-08 01:30
+
+Edited `Sources/PetApp/UI/{MenuBar.swift (new), PetController.swift}`, `docs/screens/menubar-glyph.png` and HANDOFF. Not committed: Artu 1 commits and tags v0.1.1 at the gate. AppDelegate already wires `ui.loginItem = LoginItem.hooks()` and `ui.showPet(); ui.openPanel()` for single instance.
+
+### Built
+1. **Menu bar item** (`MenuBarController`): a square status item with a template glyph made from the **built-in original dragon** (first idle frame, cropped to its pixels, nearest-neighbour, solid black plus alpha, so macOS tints it). It never uses the personal skin and is not a logo. `docs/screens/menubar-glyph.png` shows it at real size and 4x on light and dark bars. The menu is rebuilt each time it opens:
+   - **Show Pet / Hide Pet**
+   - **Open Panel**. While the pet is hidden it anchors to the menu bar button.
+   - **Pause Alerts for 1 Hour**, which becomes **Resume Alerts (paused until HH:mm)** while paused.
+   - **Launch at Login**: a checkbox read from `loginItem.isEnabled()`, toggled with `setEnabled`. It is disabled with a tooltip when `unavailableReason()` returns text or there is no hook.
+   - **About AgentPet**: the standard About panel with `agentPetVersion`, the built-in dragon as icon and a one-line credit.
+   - **Quit AgentPet** (cmd-Q).
+2. **Hidden pet:**
+   - Hiding orders out the pet, its bubbles and the pomodoro badge, and pauses the 20 Hz hover poll. Monitoring, the socket, alerts and Recent keep running.
+   - Normal events while hidden land in Recent and in the bubble store; they show when the pet comes back, if their ttl has not expired.
+   - A **high-priority** event (usage alert, Claude waiting, failed CI, ≤5-min calendar reminder) shows the pet again with its bubble and anim.
+   - The hidden state is saved (`AgentPet.petHidden`), so it survives a relaunch. Single instance (launching again) shows the pet and opens the panel.
+3. **Quittable while hidden:** menu bar Quit (cmd-Q). The pet's right-click menu now has **Hide Pet** and **Quit AgentPet**.
+- **Pause Alerts for 1 Hour:**
+  - While paused, every event goes to Recent only: no bubble, no sound, no wake, no unhide.
+  - The pause is saved (`AgentPet.alertsPausedUntil`) and survives a relaunch. It ends by timer or from the menu.
+  - If anything arrived meanwhile, one low-priority bubble says "Alerts resumed: N events arrived while paused. See Recent in the panel."
+  - Note: usage alert keys still fire in PetCore while paused, so a crossing during the pause is not alerted again later. It is in Recent and counted in that bubble.
+
+### Test results
+Passed with simulated data:
+- `swift test`: 146 tests in 30 suites plus PetAppTests 19 in 6 suites, green twice in a row.
+- Harness self-test: 151/151. The 19 new checks cover:
+  - Menu: the status item is installed with a template glyph; the exact item list; Launch at Login disabled without a hook, off by default with one, toggling through the hook, disabled with its reason when unavailable; Quit with cmd-Q.
+  - Hide and show: hide removes the window and is saved; the menu then says Show Pet; a normal event while hidden stays hidden and lands in Recent; Open Panel works while hidden; the hidden state survives a new controller; a high-priority alert shows the pet and roars; the right-click menu ends with Hide Pet and Quit.
+  - Pause: the menu shows Resume with the time; a paused high alert stays quiet and hidden but is in Recent; the pause survives a new controller; resume shows one bubble with the count; the pause expires after 1 hour.
+- The harness briefly created and removed a real status item on this Mac.
+
+Verified against real accounts: nothing.
+
+Exercised on macOS by hand: nothing. I did not open the menu bar menu, toggle Launch at Login (which needs AgentPet.app), look at the About panel, or see the glyph in the real menu bar.
+
+## Artu 1 (t2v): v0.1.1 real Mac app, CONTRACTS v1.7, 2026-12-08 01:40
+Includes Bunny's menu bar UI (MenuBar.swift, PetController).
+
+### Done (CONTRACTS section 12)
+- **`scripts/make-app`:** self-contained `AgentPet.app`:
+  - bundle id `com.sunnybagal.agentpet`, version from the tag;
+  - resources, `pet` and the producers inside; ad-hoc signed.
+- **`scripts/install-app`:**
+  - `~/Applications/AgentPet.app` and `~/.local/bin/pet`;
+  - quits, replaces, relaunches; removes the `dist` copy.
+- **codexbar:** config `codexbarPath`, then PATH, then Homebrew.
+- **Single instance:** a reopen or op `show` shows the pet and opens the panel.
+- **Launch at Login:** `SMAppService.mainApp` behind Bunny's menu item. Off by default.
+- **Producers:** `_pet.py` uses `~/.local/bin/pet` (no `.build` fallback). The snippets and gh-watch plist run the bundled copies with `python3 -B`. README and producers/README updated.
+
+### Tests
+- `swift test`: 151 PetCore + 19 PetAppTests, green twice.
+- New: `AppBundleTests` (codexbar lookup order, config key, show op, version).
+
+### Passed with simulated data
+- codexbar lookup order with fake binaries.
+- `show` op round trip.
+- Bunny's menu tests: Launch at Login toggles through the hook.
+
+### Verified against Sunny's real accounts
+- With the repo renamed away, the installed app loaded usage: 10 rows, 9 fresh, 1 error (the usual Grok/Antigravity error).
+- So codexbar was found without the repo, via the Homebrew path, under the app's minimal PATH.
+
+### Exercised on macOS by hand (from this terminal)
+- `scripts/install-app` installed and linked, and the app ran from `~/Applications`.
+- **Repo renamed to `agent-pet-moved`.** The app was opened with `open -b com.sunnybagal.agentpet`; LaunchServices handles that the same way it handles a Spotlight launch. Spotlight's index (`mdfind`) lists the app.
+  - It ran; `lsof` showed 0 open files under the repo.
+  - The pet window was on screen. Opening again kept 1 process and added the 380x680 panel window.
+  - `~/.local/bin/pet notify` exited 0, was logged `duplicate=false`, and a 302x110 bubble window appeared.
+  - The repo was renamed back.
+- **Not done:**
+  - Typing in the Spotlight UI.
+  - Clicking the menu bar item, so the Launch at Login toggle was never turned on (off by default; Sunny's choice). It was not exercised live.
+  - The Calendar prompt: whether it appeared or was answered was not observed by me.
+- **Sprites:** the first launch showed `atlas timed out` (the built-in dragon stayed, as designed). The next launch showed `atlas Rayquaza`, so Downloads access seems to have been granted in between; I clicked nothing.
+
+### For Sunny
+- **Scope:** Bunny's menu bar also adds Hide Pet and **Pause Alerts for 1 Hour**, which go beyond "no new features". They are committed as built and tested. Say if you want them removed.

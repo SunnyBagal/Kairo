@@ -1,12 +1,24 @@
 #!/bin/sh
-# Builds dist/AgentPet.app from the release build. Owner: Artu 1. CONTRACTS.md section 11.
-# Why: macOS only shows the Calendar permission prompt to an app whose Info.plist has
-# NSCalendarsFullAccessUsageDescription. The bare .build/release/PetApp has no Info.plist, so it never asks.
-# The bundle is ad-hoc signed (codesign -s -). It is NOT installed anywhere: it stays in dist/ (gitignored).
-# Run: scripts/make-app && open dist/AgentPet.app
+# Builds dist/AgentPet.app: a self-contained Mac app that needs nothing from this repo or .build once built.
+# Owner: Artu 1. CONTRACTS.md section 12.
+#   Contents/MacOS/PetApp                         the app
+#   Contents/MacOS/pet                            the CLI (scripts/install-app links ~/.local/bin/pet to it)
+#   Contents/Resources/AgentPet_PetApp.bundle     sprites (built-in dragon) and sounds
+#   Contents/Resources/producers                  Claude/Codex/GitHub producer scripts the snippets point at
+# Config and state stay in ~/Library/Application Support/AgentPet. Ad-hoc signed (no Apple account).
+# Version: the git tag at HEAD (v0.1.1 -> 0.1.1); past a tag, that tag's version with the commit count as build.
+# Nothing is installed: run scripts/install-app for that.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
+
+tag=$(git describe --tags --abbrev=0 2>/dev/null || echo v0.0.0)
+version=${AGENTPET_VERSION:-${tag#v}}
+build=$(git rev-list --count HEAD 2>/dev/null || echo 1)
+if ! git describe --tags --exact-match >/dev/null 2>&1; then
+    echo "note: HEAD is not tagged; version $version (from $tag), build $build" >&2
+fi
+
 swift build -c release >/dev/null
 bin=$(swift build -c release --show-bin-path)
 app="$here/dist/AgentPet.app"
@@ -14,21 +26,28 @@ rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin/PetApp" "$app/Contents/MacOS/PetApp"
 cp "$bin/pet" "$app/Contents/MacOS/pet"
-[ -d "$bin/AgentPet_PetApp.bundle" ] && cp -R "$bin/AgentPet_PetApp.bundle" "$app/Contents/Resources/"
-cat > "$app/Contents/Info.plist" <<'PLIST'
+cp -R "$bin/AgentPet_PetApp.bundle" "$app/Contents/Resources/"
+mkdir -p "$app/Contents/Resources/producers"
+for d in _pet.py claude-code-hooks codex-done gh-watch; do
+    cp -R "producers/$d" "$app/Contents/Resources/producers/"
+done
+find "$app/Contents/Resources/producers" -name __pycache__ -prune -exec rm -rf {} +
+
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleIdentifier</key><string>local.agentpet.app</string>
+  <key>CFBundleIdentifier</key><string>com.sunnybagal.agentpet</string>
   <key>CFBundleName</key><string>AgentPet</string>
   <key>CFBundleDisplayName</key><string>AgentPet</string>
   <key>CFBundleExecutable</key><string>PetApp</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$build</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
+  <key>LSMultipleInstancesProhibited</key><true/>
   <key>NSCalendarsFullAccessUsageDescription</key>
   <string>AgentPet reads your calendar (never changes it) to remind you 15 and 5 minutes before your next event.</string>
   <key>NSCalendarsUsageDescription</key>
@@ -36,6 +55,10 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
+plutil -lint -s "$app/Contents/Info.plist"
+
+# Inner binary first, then the bundle (which seals Resources).
+codesign --force --sign - --timestamp=none "$app/Contents/MacOS/pet" >/dev/null 2>&1
 codesign --force --sign - --timestamp=none "$app" >/dev/null 2>&1
-codesign --verify --strict "$app"
-echo "$app"
+codesign --verify --strict --deep "$app"
+echo "$app ($version, build $build)"

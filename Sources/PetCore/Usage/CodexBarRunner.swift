@@ -176,11 +176,17 @@ public enum ReadOnlyLaunch {
 }
 
 public enum CodexBarLocator {
-    /// CONTRACTS.md section 3: CODEXBAR_PATH, then the usual Homebrew paths, then PATH.
-    public static func path(environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
+    public static let homebrewPaths = ["/opt/homebrew/bin/codexbar", "/usr/local/bin/codexbar"]
+
+    /// CONTRACTS.md section 3 (v1.7): CODEXBAR_PATH (dev and tests), then `codexbarPath` in config.json, then PATH,
+    /// then the Homebrew locations. An app opened from Finder or Spotlight gets a minimal PATH, hence the last step.
+    public static func path(config: PetConfig? = nil,
+                            environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
         if let p = environment["CODEXBAR_PATH"], !p.isEmpty { return p }
-        var candidates = ["/opt/homebrew/bin/codexbar", "/usr/local/bin/codexbar"]
-        for dir in (environment["PATH"] ?? "").split(separator: ":") { candidates.append("\(dir)/codexbar") }
+        var candidates: [String] = []
+        if let p = config?.codexbarPath, !p.isEmpty { candidates.append((p as NSString).expandingTildeInPath) }
+        for dir in (environment["PATH"] ?? "").split(separator: ":") where dir.hasPrefix("/") { candidates.append("\(dir)/codexbar") }
+        candidates += homebrewPaths
         return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 }
@@ -194,7 +200,8 @@ public struct UsageFetcher: Sendable {
     /// their own so nothing is shared through setenv.
     public var environment: [String: String]
 
-    public init(runner: CommandRunner = ProcessRunner(), codexbarPath: String? = CodexBarLocator.path(),
+    /// `codexbarPath` nil = look it up for each run with `CodexBarLocator.path(config:environment:)`.
+    public init(runner: CommandRunner = ProcessRunner(), codexbarPath: String? = nil,
                 environment: [String: String] = ProcessInfo.processInfo.environment) {
         self.runner = runner
         self.codexbarPath = codexbarPath
@@ -205,7 +212,7 @@ public struct UsageFetcher: Sendable {
                          now: @escaping @Sendable () -> Date = Date.init,
                          onResult: (@Sendable (FetchResult) async -> Void)? = nil) async -> [FetchResult] {
         let specs = config.enabledProviders
-        guard let bin = codexbarPath else {
+        guard let bin = codexbarPath ?? CodexBarLocator.path(config: config, environment: environment) else {
             return specs.map {
                 FetchResult(provider: $0.id, accounts: [], errors: ["codexbar not found (set CODEXBAR_PATH)"], fetchedAt: now())
             }

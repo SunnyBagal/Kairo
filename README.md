@@ -72,44 +72,50 @@ At the end of each phase the pet shows a bubble and plays the alert sound (Glass
 
 The pet reminds you 15 and 5 minutes before each event that isn't all-day, in the next 12 hours (`"calendar": {"enabled": true, "reminderMinutes": [15, 5]}`). Access is read-only.
 
-macOS only lets an app with an Info.plist ask for calendar access. `.build/release/PetApp` has no Info.plist, so it reports `noUsageString` (`pet calendar`) and never asks. To use the calendar:
+Calendar access works only in the installed app (`AgentPet.app`). A dev binary from `.build` has no Info.plist, so it reports `noUsageString` (`pet calendar`) and never asks.
 
-1. Quit the running pet: `pkill -f .build/release/PetApp`.
-2. Build the app bundle: `scripts/make-app`. It creates `dist/AgentPet.app`, ad-hoc signed, with nothing installed elsewhere.
-3. `open dist/AgentPet.app`. Click **Allow** on the calendar prompt, plus any other prompt AgentPet shows (see the note below).
-4. `pet calendar` should say `access fullAccess` and list your next events.
+1. Install the app (see "Install and run" below). On its first launch macOS asks for Calendar access. Click **Allow**.
+2. `pet calendar` should say `access fullAccess` and list your next events.
 
 Notes:
-- **Ad-hoc signing:** an ad-hoc signed bundle gets a new identity every time it is rebuilt. macOS may ask again (or show AgentPet twice in System Settings > Privacy & Security > Calendars) after each `scripts/make-app`.
-- **Sprite sheet:** if `sprite-atlas.json` in Application Support points at an image in `~/Downloads` (or Desktop or Documents), the bundled app also needs Files and Folders access to that folder. Until you allow it, the app waits on that prompt at launch, before anything else runs.
+- **Permission and bundle id:** macOS ties the Calendar permission to the bundle id `com.sunnybagal.agentpet` and the app's signature. The app is ad-hoc signed, so each rebuild has a new signature. After `scripts/install-app`, macOS may ask again, or list AgentPet twice in System Settings > Privacy & Security > Calendars. Allow it again, and remove the stale entry if you like.
+- **Sprite sheet:** if `sprite-atlas.json` points at an image in `~/Downloads` (or Desktop or Documents), macOS also asks for access to that folder. The built-in dragon shows until the sheet loads. `pet status` shows which art is in use.
 
 ## Install and run
 
-You do every step below yourself. No script here installs, registers or edits anything outside this repo and `~/Library/Application Support/AgentPet`.
+AgentPet installs for your user only: `~/Applications/AgentPet.app` and a link at `~/.local/bin/pet`. Once installed it needs nothing from this repo or from `.build`. Config and state stay in `~/Library/Application Support/AgentPet`.
 
-### 1. Build and start the app
+### 1. Install (and upgrade)
 
 ```sh
 cd ~/Projects/agent-pet
-scripts/make-app                 # release build + dist/AgentPet.app (ad-hoc signed)
-pkill -f .build/release/PetApp   # stop a dev instance if one runs (only one pet can run)
-open dist/AgentPet.app
-pet status                       # or .build/release/pet status
+pkill -f "/.build/release/PetApp$"   # stop a dev instance first (only one pet runs)
+scripts/install-app
 ```
 
-- On the first launch, allow Calendar when macOS asks (for the reminders). See "Calendar reminders" below.
-- `pet status` also shows which art is in use (`sprites: ...`). If the atlas can't be read within 3 s, the built-in dragon stays and the reason is shown.
-- To get `pet` on your PATH: `ln -s ~/Projects/agent-pet/.build/release/pet /opt/homebrew/bin/pet`.
+`scripts/install-app` does the following and prints each step:
+- Builds `dist/AgentPet.app`: release build, ad-hoc signed, version from the git tag, bundle id `com.sunnybagal.agentpet`.
+- Quits a running AgentPet, replaces `~/Applications/AgentPet.app`, and relaunches it.
+- Links `~/.local/bin/pet` to the CLI inside the app. If `~/.local/bin` is not on your PATH, add `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc`.
+
+It never uses sudo and never touches `/Applications` or other apps. Re-run it to upgrade.
+
+Then open AgentPet like any app: Spotlight, Finder, or `open -a AgentPet`. Opening it while it runs just shows the pet and opens the panel.
+
+- `pet status` checks it is running and shows which art is in use (`sprites: ...`). If the atlas can't be read within 3 s, the built-in dragon stays and the reason is shown.
+- **codexbar:** the app looks for it via `"codexbarPath"` in `config.json` if set, then PATH, then `/opt/homebrew/bin` and `/usr/local/bin`.
+- **Uninstall:** quit AgentPet, then `rm -rf ~/Applications/AgentPet.app ~/.local/bin/pet`. Your config stays in Application Support.
 
 ### 2. Launch at login
 
-1. Open System Settings > General > Login Items & Extensions.
-2. Under "Open at Login", click **+** and pick `~/Projects/agent-pet/dist/AgentPet.app`.
-3. After each `scripts/make-app` the bundle is re-signed. If the pet stops starting at login, or Calendar asks again, remove and re-add it.
+Off by default. Turn it on yourself from the AgentPet menu bar item: **Launch at Login**. It uses macOS's own login item for the app (SMAppService), not a launchd agent.
 
-There is no launchd agent for the app.
+- If macOS asks for approval, it opens System Settings > General > Login Items. Allow AgentPet there.
+- It shows up there as AgentPet. Turn it off from the same menu item.
 
 ### 3. Producers (agent events)
+
+The snippets run the producer scripts bundled inside `~/Applications/AgentPet.app` (`Contents/Resources/producers`), and those call `~/.local/bin/pet`. They keep working if the repo moves. Install the app first.
 
 Back up first. Every command below only copies a file:
 
@@ -124,18 +130,17 @@ cp ~/.codex/config.toml ~/.codex/config.toml.bak-$ts
 1. **Claude Code hooks:**
    - Merge the `hooks` object from `producers/claude-code-hooks/settings.snippet.json` into `~/.claude/settings.json`. Keep the rest of the file.
    - Do the same for Work in `~/.claude-b/settings.json`.
-   - Test: `producers/claude-code-hooks/on-event.py --sample`.
+   - Test: `python3 -B ~/Applications/AgentPet.app/Contents/Resources/producers/claude-code-hooks/on-event.py --sample`.
 2. **Codex notify:**
    - Put the `notify = [...]` line from `producers/codex-done/notify.snippet.toml` at the top level of `~/.codex/config.toml`, before any `[section]`.
    - This replaces an existing `notify` value, so merge it by hand if you want to keep that one.
-   - Test: `producers/codex-done/on-done.py --sample`.
+   - Test: `python3 -B ~/Applications/AgentPet.app/Contents/Resources/producers/codex-done/on-done.py --sample`.
 3. **GitHub poller:**
    ```sh
    cp producers/gh-watch/com.agentpet.gh-watch.plist ~/Library/LaunchAgents/
-   sed -i '' "s#REPO#$HOME/Projects/agent-pet#g" ~/Library/LaunchAgents/com.agentpet.gh-watch.plist
    launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.agentpet.gh-watch.plist
    ```
-   - Test: `producers/gh-watch/gh-watch.py --sample`.
+   - Test: `python3 -B ~/Applications/AgentPet.app/Contents/Resources/producers/gh-watch/gh-watch.py --sample`.
    - Undo: `launchctl bootout gui/$(id -u)/com.agentpet.gh-watch`.
 
 More detail on each producer is in `producers/README.md`. To undo the Claude Code or Codex setup, copy the matching `.bak-<ts>` file back.
@@ -159,4 +164,4 @@ Edit `~/Library/Application Support/AgentPet/config.json`. Each provider has an 
 
 ## Rules
 - Usage data comes only from the `codexbar` CLI. CodexBar runs inside a sandbox that denies writes to agent and CodexBar config directories, with Keychain access off. The app is read-only on every account.
-- Nothing is installed to /Applications. No launchd agents are registered, and ~/.claude/settings.json is not edited. Install snippets live in docs and you apply them yourself.
+- Nothing is installed to /Applications. `scripts/install-app` writes only `~/Applications/AgentPet.app` and `~/.local/bin/pet`. No launchd agent is registered, Launch at Login is off until you turn it on, and ~/.claude/settings.json is not edited. You apply the producer snippets yourself.

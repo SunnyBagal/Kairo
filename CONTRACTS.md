@@ -1,4 +1,4 @@
-# AgentPet contracts (v1.6)
+# AgentPet contracts (v1.7)
 
 Owner: **Artu 1 (t2v)**. Only Artu 1 edits this file. Need a change? Ask under "Artu 1" in HANDOFF.md.
 Every lane reads this before coding. Code must match these shapes exactly. JSON keys are camelCase.
@@ -178,6 +178,7 @@ Requests:
 {"v":1,"op":"pomodoro","pomodoro":{"action":"start|stop|status","workMinutes":25,"breakMinutes":5}}
 {"v":1,"op":"calendar"}
 {"v":1,"op":"ping"}
+{"v":1,"op":"show"}                    (v1.7: show the pet and open the panel; ack {"ok":true,"op":"show"})
 ```
 
 Ack (always a single line):
@@ -326,6 +327,26 @@ Events, one per phase end: `{"type":"pomodoro.tick","source":"cli","title":"Pomo
 
 `NextEventMonitor` in PetCore, EventKit, **read-only** (authorization, `predicateForEvents`, `events(matching:)`; never saves or removes). Every 30 s, if `calendar.enabled`: non-all-day events starting in the next 12 h, all calendars. Reminders at each `calendar.reminderMinutes` before start, **once per occurrence** (dedupe key = event id + start time): `{"type":"calendar.next","source":"calendar","title":"In 15 min: <event title>","body":"HH:mm to HH:mm","anim":"alert","priority":"normal" (15) | "high" (<= 5 min),"dedupeKey":"calendar:<event id>:<start epoch s>:<minutes>","ttlSeconds":3600}`. Only the closest due reminder fires; a reminder whose time passed while the app was down is not sent late. The ledger (`calendar.json`) holds ids, start times and minutes only, pruned 2 days after start. Event titles never go to logs or files; they are shown by the pet and returned on the local socket (op `calendar`). The UI gets the next event `{title, startsAt, endsAt}` or null.
 **Permission.** EventKit needs `NSCalendarsFullAccessUsageDescription` in the app's Info.plist; the bare `.build/release/PetApp` has none, so it reports `authorization "noUsageString"` and never asks (asking without it would crash). `scripts/make-app` builds `dist/AgentPet.app` (bundle id `local.agentpet.app`, ad-hoc signed, LSUIElement, usage string) for that. `authorization`: `notDetermined | denied | restricted | writeOnly | fullAccess | noUsageString`; only `fullAccess` reads events. The app asks once per launch when not determined.
+
+## 12. App bundle and install (v1.7, AgentPet v0.1.1)
+
+- **`scripts/make-app`** builds `dist/AgentPet.app`:
+  - bundle id `com.sunnybagal.agentpet`, LSUIElement, LSMultipleInstancesProhibited, calendar usage strings;
+  - `CFBundleShortVersionString` from the git tag (`v0.1.1` -> `0.1.1`), `CFBundleVersion` = commit count;
+  - `Contents/MacOS/{PetApp,pet}`, `Contents/Resources/AgentPet_PetApp.bundle` (sprites, sounds), `Contents/Resources/producers`;
+  - ad-hoc signed, inner `pet` first.
+  Nothing at runtime refers to the repo or `.build`.
+- **`scripts/install-app`**:
+  - quits the installed app (by bundle id), replaces `~/Applications/AgentPet.app` and removes the `dist` copy;
+  - links `~/.local/bin/pet` to `Contents/MacOS/pet` (an existing non-symlink file is left alone), then relaunches.
+  No sudo, never `/Applications`, never another app.
+- **Version:** `agentPetVersion` is the bundle's short version, else the source default.
+- **codexbar lookup:** `CODEXBAR_PATH` (dev and tests), then `codexbarPath` in config.json, then PATH, then `/opt/homebrew/bin/codexbar`, `/usr/local/bin/codexbar`. Resolved on every run.
+- **Single instance:**
+  - Launching again while it runs gives a LaunchServices reopen, so the app shows the pet and opens the panel.
+  - A second process (for example a dev binary) sends op `show` to the running pet and quits before creating any UI.
+- **Launch at Login:** `SMAppService.mainApp`, toggled from the menu bar item only. Off by default. Unavailable (greyed out) outside AgentPet.app.
+- **Producers:** `PET_BIN`, then `~/.local/bin/pet`, then `pet` on PATH. Never a `.build` path. The snippets run the bundled copies with `python3 -B`, so no `__pycache__` is written into the signed app.
 
 ## 9. Secrets
 No tokens, cookies, or real emails in logs, fixtures, tests, or commits. Fixtures use `personal@example.com` and `work@example.com`.

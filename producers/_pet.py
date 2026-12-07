@@ -1,7 +1,8 @@
 """Call `pet notify` and return. Never raises. Never prints the payload.
 
-PET_BIN overrides the binary. Otherwise `pet` on PATH, otherwise
-`<repo>/.build/release/pet` (CONTRACTS.md v1.3).
+PET_BIN overrides the binary. Otherwise ~/.local/bin/pet (linked by
+scripts/install-app to the CLI inside AgentPet.app), otherwise `pet` on PATH
+(CONTRACTS.md v1.7). Never a .build path: producers work without the repo.
 """
 
 from __future__ import annotations
@@ -12,20 +13,16 @@ import subprocess
 import sys
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
+LOCAL_PET = Path.home() / ".local" / "bin" / "pet"
 
 
 def pet_bin() -> str | None:
     override = os.environ.get("PET_BIN", "").strip()
     if override:
         return override
-    found = shutil.which("pet")
-    if found:
-        return found
-    release = REPO / ".build" / "release" / "pet"
-    if release.is_file():
-        return str(release)
-    return None
+    if os.access(LOCAL_PET, os.X_OK):
+        return str(LOCAL_PET)
+    return shutil.which("pet")
 
 
 def notify(

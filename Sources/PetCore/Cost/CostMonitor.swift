@@ -13,7 +13,8 @@ public struct CostFetcher: Sendable {
     /// Claude dir discovery; injectable for tests.
     public var claudeDirs: @Sendable (PetConfig) -> [ClaudeConfigDir]
 
-    public init(runner: CommandRunner = ProcessRunner(), codexbarPath: String? = CodexBarLocator.path(),
+    /// `codexbarPath` nil = look it up per run (config, PATH, Homebrew), as UsageFetcher does.
+    public init(runner: CommandRunner = ProcessRunner(), codexbarPath: String? = nil,
                 home: String = NSHomeDirectory(),
                 environment: [String: String] = ProcessInfo.processInfo.environment,
                 claudeDirs: (@Sendable (PetConfig) -> [ClaudeConfigDir])? = nil) {
@@ -88,7 +89,8 @@ public struct CostFetcher: Sendable {
             CostSeries(provider: provider, accountId: accountId, label: label, state: .error, attribution: attribution,
                        fetchedAt: now, errorMessage: msg, sources: sources)
         }
-        guard let bin = codexbarPath, FileManager.default.isExecutableFile(atPath: bin) else {
+        guard let bin = codexbarPath ?? CodexBarLocator.path(config: config, environment: environment),
+              FileManager.default.isExecutableFile(atPath: bin) else {
             return failed("codexbar not found (set CODEXBAR_PATH)")
         }
         var lists: [[DailyUsage]] = []

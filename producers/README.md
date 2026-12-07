@@ -2,7 +2,9 @@
 
 These scripts call `pet notify` and nothing else that writes, except `gh-watch`, which stores poll state under Application Support. They exit 0. They do not print payloads or tokens.
 
-`PET_BIN` overrides the `pet` binary. Otherwise the scripts use `pet` on `PATH`, then `<repo>/.build/release/pet`.
+`PET_BIN` overrides the `pet` binary. Otherwise the scripts use `~/.local/bin/pet` (linked by `scripts/install-app`), then `pet` on `PATH`. They never use a `.build` path.
+
+The snippets run the copies bundled in `~/Applications/AgentPet.app/Contents/Resources/producers` (via `python3 -B`, so no `__pycache__` lands inside the signed app). Install the app first with `scripts/install-app`.
 
 Paths match CONTRACTS.md v1.3 section 5b: `producers/claude-code-hooks`, `producers/codex-done`, `producers/gh-watch`, `producers/railway-watch`.
 
@@ -62,7 +64,7 @@ Uses the `gh` already on this Mac. No token is written. State is `<AppSupport>/p
 Install, by hand. The template is not loaded.
 
 1. Copy `com.agentpet.gh-watch.plist` to `~/Library/LaunchAgents/com.agentpet.gh-watch.plist`.
-2. Replace `REPO` with `/Users/sunny/Projects/agent-pet`.
+2. It already points at the copy inside `~/Applications/AgentPet.app`; nothing to replace.
 3. Load it yourself (`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.agentpet.gh-watch.plist`). Agents do not.
 
 `StartInterval` is 120 seconds. `RunAtLoad` is false. `PATH` includes `/opt/homebrew/bin` so `gh` resolves under launchd.
@@ -70,7 +72,7 @@ Install, by hand. The template is not loaded.
 Cron, if you prefer that to launchd:
 
 ```cron
-*/2 * * * * PATH=/opt/homebrew/bin:/usr/bin:/bin /usr/bin/python3 /Users/sunny/Projects/agent-pet/producers/gh-watch/gh-watch.py
+*/2 * * * * PATH=/opt/homebrew/bin:/usr/bin:/bin /usr/bin/python3 -B /Users/sunny/Applications/AgentPet.app/Contents/Resources/producers/gh-watch/gh-watch.py
 ```
 
 ## Railway

@@ -1,5 +1,6 @@
 import AppKit
 import PetCore
+import ServiceManagement
 
 /// Artu 1 wiring (CONTRACTS.md section 8):
 ///   PetServer (socket) -> EventBus -> PetController (Bunny's UI)
@@ -19,6 +20,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)  // no Dock icon (LSUIElement behaviour without a bundle)
         try? paths.ensureDirectory()
+        // Single instance (v1.7): if a pet already answers on the socket, ask it to show itself and quit quietly.
+        if (try? PetClient.send(WireRequest(op: .show), socketPath: paths.socketURL.path))?.ok == true {
+            NSLog("AgentPet: already running; asked it to show the pet")
+            NSApp.terminate(nil)
+            return
+        }
 
         ui = PetController()
         let (config, _) = PetConfig.load(paths: paths)
@@ -101,8 +108,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let monitor = self.monitor!
         ui.onRefreshRequested = { Task { await monitor.refresh() } }
 
+        ui.loginItem = LoginItem.hooks()
+
         startServer()
         ui.start()
+    }
+
+    /// Launching the app again (Spotlight, Finder, `open`) while it runs: LaunchServices sends reopen, not a new process.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        ui?.showPet()
+        ui?.openPanel()
+        return false
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -128,6 +144,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             switch request.op {
             case .ping:
                 return WireAck(ok: true, op: .ping)
+            case .show:
+                await MainActor.run { ui.showPet(); ui.openPanel() }
+                return WireAck(ok: true, op: .show)
             case .status:
                 var st = await monitor.status(startedAt: startedAt)
                 let skin = await MainActor.run { ui.spriteStatus }
@@ -206,5 +225,29 @@ final class EventLog: @unchecked Sendable {
                 try? h.close()
             }
         }
+    }
+}
+
+/// Launch at Login (v0.1.1) through SMAppService.mainApp. Off by default; only the user turns it on (menu bar item).
+/// Works only from AgentPet.app: the bare .build binary has no bundle id.
+enum LoginItem {
+    static var unavailableReason: String? {
+        Bundle.main.bundleIdentifier == nil || Bundle.main.bundleURL.pathExtension != "app" ? "Only in AgentPet.app" : nil
+    }
+
+    @MainActor
+    static func hooks() -> LoginItemHooks {
+        LoginItemHooks(
+            isEnabled: { unavailableReason == nil && SMAppService.mainApp.status == .enabled },
+            setEnabled: { on in
+                guard unavailableReason == nil else { return }
+                do {
+                    if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+                } catch {
+                    NSLog("AgentPet: launch at login %@ failed: %@", on ? "on" : "off", String(describing: error))
+                }
+                if on, SMAppService.mainApp.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
+            },
+            unavailableReason: { unavailableReason })
     }
 }

@@ -78,6 +78,8 @@ public struct PetConfig: Codable, Sendable, Equatable {
     public var alertSound: String?
     /// v1.4: Claude Code config dirs to read cost history from. nil: ~/.claude plus every ~/.claude-* with projects/.
     public var claudeConfigDirs: [String]?
+    /// v1.7: absolute path to the codexbar CLI. Optional; otherwise PATH, then the Homebrew locations.
+    public var codexbarPath: String?
     /// v1.4: `codexbar cost` refresh interval. Default 900 s (it scans logs), minimum 300.
     public var costRefreshSeconds: Double = 900
     /// v1.4: days of history per series. Default 7, 1...31.
@@ -113,7 +115,7 @@ public struct PetConfig: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case threshold, refreshSeconds, fetchTimeoutSeconds, maxReadingAgeSeconds, labels, providers, alertSound
-        case claudeConfigDirs, costRefreshSeconds, costDays, costTimeoutSeconds
+        case claudeConfigDirs, costRefreshSeconds, costDays, costTimeoutSeconds, codexbarPath
         case pomodoro, calendar, idle
     }
 
@@ -128,6 +130,7 @@ public struct PetConfig: Codable, Sendable, Equatable {
         labels = try c.decodeIfPresent([String: String].self, forKey: .labels) ?? d.labels
         alertSound = try c.decodeIfPresent(String.self, forKey: .alertSound)
         claudeConfigDirs = try c.decodeIfPresent([String].self, forKey: .claudeConfigDirs)
+        codexbarPath = try c.decodeIfPresent(String.self, forKey: .codexbarPath)
         costRefreshSeconds = max(300, try c.decodeIfPresent(Double.self, forKey: .costRefreshSeconds) ?? 900)
         costDays = min(31, max(1, try c.decodeIfPresent(Int.self, forKey: .costDays) ?? 7))
         costTimeoutSeconds = min(300, max(10, try c.decodeIfPresent(Double.self, forKey: .costTimeoutSeconds) ?? 120))

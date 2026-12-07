@@ -30,6 +30,23 @@ final class PetController {
     /// Called from the context menu. Default terminates the app.
     var onQuit: () -> Void = { NSApp.terminate(nil) }
 
+    // MARK: v0.1.1 state
+    static let hiddenDefaultsKey = "AgentPet.petHidden"
+    static let pausedUntilDefaultsKey = "AgentPet.alertsPausedUntil"
+    private let defaults: UserDefaults
+    /// The built-in dragon's first idle frame (menu bar glyph, About icon). Never the personal skin.
+    let builtInGlyphFrame: CGImage?
+    private(set) var menuBar: MenuBarController?
+    /// Launch at login (SMAppService, wired by the app). nil = not available.
+    var loginItem: LoginItemHooks?
+    private(set) var isPetHidden: Bool
+    /// While set and in the future, events are recorded in Recent but show no bubble, play no sound and do
+    /// not unhide or wake the pet. Saved, so a restart keeps the pause.
+    private(set) var alertsPausedUntil: Date?
+    private(set) var eventsDuringPause = 0
+    private var pauseTimer: Timer?
+    var now: () -> Date = Date.init
+
     /// `<AppSupport>/sprite-atlas.json` (personal skin). Loaded off the main thread after start().
     let atlasDescriptor: URL?
     var atlasTimeout: TimeInterval = SpriteAtlasLoader.defaultTimeout
@@ -43,6 +60,12 @@ final class PetController {
     init(library: SpriteLibrary = .load(), sound: SoundPlayer = SoundPlayer(), defaults: UserDefaults = .standard,
          atlasDescriptor: URL? = PetPaths.default().root.appendingPathComponent("sprite-atlas.json")) {
         self.atlasDescriptor = atlasDescriptor
+        self.defaults = defaults
+        builtInGlyphFrame = library.frames(for: .idle).first?.image
+        isPetHidden = defaults.bool(forKey: Self.hiddenDefaultsKey)
+        if let until = defaults.object(forKey: Self.pausedUntilDefaultsKey) as? Date, until > Date() {
+            alertsPausedUntil = until
+        }
         panelModel = UsagePanelModel(defaults: defaults)
         animator = SpriteAnimator(library: library, fps: 8)
         petWindow = PetWindow(animator: animator, defaults: defaults)
@@ -68,8 +91,9 @@ final class PetController {
             self?.petWindow.setHoverTracking(false)
         }
         idle.onWake = { [weak self] in
-            self?.petWindow.setHoverTracking(true)
-            self?.animator.wakeUp()
+            guard let self else { return }
+            if !self.isPetHidden { self.petWindow.setHoverTracking(true) }
+            self.animator.wakeUp()
         }
 
         let view = petWindow.spriteView
@@ -80,7 +104,11 @@ final class PetController {
     }
 
     func start() {
-        petWindow.show()
+        let bar = MenuBarController(pet: self, glyphFrame: builtInGlyphFrame)
+        bar.install()
+        menuBar = bar
+        if let until = alertsPausedUntil { schedulePauseEnd(at: until) }
+        if !isPetHidden { petWindow.show() }
         petWindow.addChildWindow(bubbleWindow, ordered: .above)
         petWindow.addChildWindow(pomodoroWindow, ordered: .above)
         bubbleWindow.prewarm()
@@ -96,9 +124,17 @@ final class PetController {
     // MARK: Events
 
     func show(event: PetUIEvent) {
+        if alertsArePaused {
+            // Paused: keep it in Recent, nothing else (no bubble, sound, wake or unhide).
+            panelModel.record(event)
+            eventsDuringPause += 1
+            return
+        }
+        // A high-priority alert brings a hidden pet back.
+        if isPetHidden && event.priority == .high { showPet() }
         // Alerts and agent events wake a sleeping pet at once (no wake animation, the event anim plays).
         if idle.wakeForEvent() {
-            petWindow.setHoverTracking(true)
+            if !isPetHidden { petWindow.setHoverTracking(true) }
             animator.wakeInstantly()
         }
         bubbles.add(event)
@@ -133,6 +169,72 @@ final class PetController {
     func updateUsage(_ readings: [PetUsageReading], threshold: Double, lastRefresh: Date?) {
         panelModel.update(readings: readings, threshold: threshold, lastRefresh: lastRefresh)
         if panelWindow.isVisible { refitPanelSoon() }
+    }
+
+    // MARK: v0.1.1: show / hide, panel from the menu bar, pause alerts
+
+    /// Hides the pet (and its bubbles and badge). Monitoring, alerts and the socket keep running.
+    func hidePet() {
+        isPetHidden = true
+        defaults.set(true, forKey: Self.hiddenDefaultsKey)
+        panelWindow.hide()
+        petWindow.setHoverTracking(false)
+        bubbleWindow.orderOut(nil)
+        pomodoroWindow.orderOut(nil)
+        petWindow.orderOut(nil)
+    }
+
+    func showPet() {
+        isPetHidden = false
+        defaults.set(false, forKey: Self.hiddenDefaultsKey)
+        petWindow.show()
+        if animator.isSleeping { petWindow.setHoverTracking(false) }
+        layoutBubbles()
+        if pomodoro.state != nil { layoutPomodoro() }
+    }
+
+    /// Opens the usage panel next to the pet, or under the menu bar item while the pet is hidden.
+    func openPanel() {
+        let anchor = isPetHidden ? (menuBar?.buttonScreenRect ?? petWindow.frame) : petWindow.frame
+        panelWindow.show(near: anchor)
+    }
+
+    var alertsArePaused: Bool {
+        guard let until = alertsPausedUntil else { return false }
+        return until > now()
+    }
+
+    func pauseAlerts(for seconds: TimeInterval) {
+        let until = now().addingTimeInterval(seconds)
+        alertsPausedUntil = until
+        eventsDuringPause = 0
+        defaults.set(until, forKey: Self.pausedUntilDefaultsKey)
+        schedulePauseEnd(at: until)
+    }
+
+    /// Ends the pause (menu or timer). If anything arrived meanwhile, one quiet bubble says so.
+    func resumeAlerts() {
+        pauseTimer?.invalidate()
+        pauseTimer = nil
+        alertsPausedUntil = nil
+        defaults.removeObject(forKey: Self.pausedUntilDefaultsKey)
+        let n = eventsDuringPause
+        eventsDuringPause = 0
+        if n > 0 {
+            show(event: PetUIEvent(type: "notify", source: "agentpet", title: "Alerts resumed",
+                                   body: "\(n) \(n == 1 ? "event" : "events") arrived while paused. See Recent in the panel.",
+                                   anim: .idle, priority: .low, ttlSeconds: 600))
+        }
+    }
+
+    private func schedulePauseEnd(at until: Date) {
+        pauseTimer?.invalidate()
+        let t = Timer(fire: until, interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.resumeAlerts() }
+        }
+        t.tolerance = 5
+        RunLoop.main.add(t, forMode: .common)
+        pauseTimer = t
     }
 
     // MARK: Sprite atlas (never blocks launch)
@@ -223,6 +325,7 @@ final class PetController {
     }
 
     private func layoutPomodoro() {
+        if isPetHidden { pomodoroWindow.orderOut(nil); return }
         pomodoroWindow.anchor = spriteScreenRect()
         pomodoroWindow.layoutNow()
     }
@@ -284,7 +387,7 @@ final class PetController {
         if panelWindow.isVisible {
             panelWindow.hide()
         } else {
-            panelWindow.show(near: petWindow.frame)
+            openPanel()
         }
     }
 
@@ -293,6 +396,7 @@ final class PetController {
     }
 
     private func layoutBubbles() {
+        if isPetHidden { bubbleWindow.orderOut(nil); return }
         if pomodoro.state != nil { layoutPomodoro() }
         bubbleWindow.anchor = spriteScreenRect()
         bubbleWindow.setNeedsLayout()
@@ -310,6 +414,9 @@ final class PetController {
         return petWindow.convertToScreen(view.convert(opaqueRect, to: nil))
     }
 
+    /// The pet's right-click menu (tests).
+    func contextMenuForTest() -> NSMenu { contextMenu() }
+
     private func contextMenu() -> NSMenu {
         let menu = NSMenu()
         menu.addItem(ClosureMenuItem(title: panelWindow.isVisible ? "Hide Usage" : "Show Usage") { [weak self] in self?.togglePanel() })
@@ -323,6 +430,7 @@ final class PetController {
             menu.addItem(ClosureMenuItem(title: "Clear Bubbles") { [weak self] in self?.bubbles.dismissAll() })
         }
         menu.addItem(.separator())
+        menu.addItem(ClosureMenuItem(title: "Hide Pet") { [weak self] in self?.hidePet() })
         menu.addItem(ClosureMenuItem(title: "Quit AgentPet") { [weak self] in self?.onQuit() })
         return menu
     }

@@ -7,7 +7,7 @@ public let maxLineBytes = 64 * 1024
 public let maxAckBytes = 1024 * 1024
 
 public struct WireRequest: Codable, Sendable {
-    public enum Op: String, Codable, Sendable { case event, status, usage, ping, cost, pomodoro, calendar }
+    public enum Op: String, Codable, Sendable { case event, status, usage, ping, cost, pomodoro, calendar, show }
     public var v: Int
     public var op: Op
     public var event: PetEvent?
@@ -105,7 +105,8 @@ public struct WireAck: Codable, Sendable {
     public static func failure(_ message: String) -> WireAck { WireAck(ok: false, error: message) }
 }
 
-public let agentPetVersion = "0.1.0"
+/// The bundle's CFBundleShortVersionString (set by scripts/make-app from the git tag), else this source version.
+public let agentPetVersion: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.1"
 
 public enum PetJSON {
     public static func encoder(pretty: Bool = false) -> JSONEncoder {
