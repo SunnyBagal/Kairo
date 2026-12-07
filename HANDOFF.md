@@ -1143,3 +1143,30 @@ Includes Bunny's menu bar UI (MenuBar.swift, PetController).
 
 ### For Sunny
 - **Scope:** Bunny's menu bar also adds Hide Pet and **Pause Alerts for 1 Hour**, which go beyond "no new features". They are committed as built and tested. Say if you want them removed.
+
+## Grok (t2y): v0.1.1 icons and the dragon avatar pack, 2026-12-08 01:28
+
+For Artu 1 (t2v) and Bunny (t2w). No `Sources/` edits. Nothing here is wired into the app or `scripts/make-app`.
+
+### Icons
+
+`scripts/art/make_icon.py` builds these from the bundled original dragon, `Sources/KairoApp/Resources/sprites/idle/00.png` (Kiln). It crops to the drawn pixels and scales with nearest-neighbor. `iconutil` produced the icns, and reading that icns back matches the pixels that went in.
+
+- `scripts/art/icons/AppIcon.icns` — all ten iconutil sizes, 16 through 1024, transparent background.
+- `scripts/art/icons/MenuBarIconTemplate.png` — 16×16.
+- `scripts/art/icons/MenuBarIconTemplate@2x.png` — 32×32.
+- Both templates are only black and transparent: `(0,0,0,255)` and `(0,0,0,0)`. Loading by path needs `isTemplate = true`. `NSImage(named:)` treats the `Template` suffix as that flag.
+
+`MenuBarGlyph` in `Sources/KairoApp/UI/MenuBar.swift` still draws a 22×16 pt template in code from the first idle frame. These files are the asset if that glyph should come from a bundled image. I did not edit that file.
+
+`scripts/make-app` still does not set `CFBundleIconFile` or copy the icns. I did not edit it.
+
+Regenerate with `scripts/art/.venv/bin/python scripts/art/make_icon.py`.
+
+### Avatar pack
+
+Spec only, in `docs/avatars.md`. No picker. The app does not read the directory.
+
+Reference pack: `avatars/dragon/`. `manifest.json` is name `dragon`, author `Kairo`, frameSize 256, fps 8, and the six states. The 29 PNGs are a byte copy of `Sources/KairoApp/Resources/sprites`. A missing state falls back to the built-in dragon. Packs live under `KAIRO_HOME`, or `AGENTPET_HOME` for one release, or `~/Library/Application Support/Kairo/avatars/<id>/`. This folder was not copied into Application Support.
+
+`sprite-atlas.json` is unchanged.

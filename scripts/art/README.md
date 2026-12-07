@@ -35,7 +35,7 @@ Playback is 8 fps. `idle` and `sleep` loop. The other states play once.
 
 ## Files
 
-- `make_sprites.py` writes `Sources/PetApp/Resources/sprites/<state>/NN.png`
+- `make_sprites.py` writes `Sources/KairoApp/Resources/sprites/<state>/NN.png`
 - The alert sound is a macOS system sound chosen in the app. There is no `roar.wav`.
 
 ## Run
@@ -48,9 +48,25 @@ scripts/art/.venv/bin/python scripts/art/make_sprites.py
 
 The venv stays in `scripts/art/.venv` and is gitignored.
 
+## Icon
+
+`make_icon.py` builds the app icon and the menu-bar template from the first idle frame of this same dragon. It crops to the drawn pixels, scales with nearest-neighbor, and writes:
+
+- `scripts/art/icons/AppIcon.icns` (every size `iconutil` requires)
+- `scripts/art/icons/MenuBarIconTemplate.png` (16×16, black and transparent)
+- `scripts/art/icons/MenuBarIconTemplate@2x.png` (32×32, black and transparent)
+
+It does not rewrite the sprites. `iconutil` comes with macOS.
+
+```sh
+scripts/art/.venv/bin/python scripts/art/make_icon.py
+```
+
 ## Personal skins
 
-Create `sprite-atlas.json` in `~/Library/Application Support/AgentPet/` and restart the app. `image` accepts an absolute path, a `~` path, or a path relative to the descriptor. Grid rows and columns are zero-based, starting at the top left. Each state's `frames` lists the columns to play in order. A valid atlas takes priority over the bundled art.
+Create `sprite-atlas.json` in `~/Library/Application Support/Kairo/` and restart the app. `KAIRO_HOME` overrides that folder. `AGENTPET_HOME` still does, for one release. `image` accepts an absolute path, a `~` path, or a path relative to the descriptor. Grid rows and columns are zero-based, starting at the top left. Each state's `frames` lists the columns to play in order. A valid atlas takes priority over the bundled art.
+
+Avatar packs, the folder format later avatars will use, are specified in `docs/avatars.md`. The app does not load them yet. The reference pack is `avatars/dragon/`. `sprite-atlas.json` is unchanged.
 
 ```json
 {

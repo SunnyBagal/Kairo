@@ -320,7 +320,7 @@ def to_canvas(buf) -> Image.Image:
 
 def main() -> None:
     root = Path(__file__).resolve().parents[2]
-    out_root = root / "Sources" / "PetApp" / "Resources" / "sprites"
+    out_root = root / "Sources" / "KairoApp" / "Resources" / "sprites"
     expected = {"idle": 8, "alert": 4, "roar": 6, "celebrate": 6, "sleep": 2, "wake": 3}
     if list(POSES) != list(expected) or any(len(POSES[k]) != n for k, n in expected.items()):
         sys.exit("frame table does not match the brief")
