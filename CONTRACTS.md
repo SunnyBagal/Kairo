@@ -55,7 +55,7 @@ Everything the pet reacts to is a PetEvent: producer notifications and internal 
 
 Usage alerts are PetEvents with `type: "usage.alert"`, `source: "usage"`, `anim: "roar"`, `priority: "high"`,
 `title: "Usage limit"`, `body` = the crossing messages joined by `\n`, one per line, and
-`dedupeKey` = the alert keys of the batch, sorted and joined by `,` (edge-triggered `|none` keys get `@<fire time>` appended, so a re-armed alert is a new event). One refresh's crossings = ONE event = one roar.
+`dedupeKey` = the alert keys of the batch, sorted and joined by `,` (edge-triggered `|none` keys get `@<fire time, epoch ms>` appended, so a re-armed alert is a new event). One refresh's crossings = ONE event = one roar.
 
 ## 3. UsageReading
 

@@ -281,7 +281,7 @@ public enum UsageEngine {
     /// Edge-triggered ("|none") crossings can legitimately repeat after re-arming, so their dedupe part carries
     /// the firing time. Reset-bound keys are unique per window already.
     static func dedupePart(_ c: Crossing, now: Date) -> String {
-        c.key.hasSuffix("|none") ? "\(c.key)@\(ISO8601.string(now))" : c.key
+        c.key.hasSuffix("|none") ? "\(c.key)@\(Int64((now.timeIntervalSince1970 * 1000).rounded()))" : c.key
     }
 
     /// Readings from persisted state only (app start, or `pet usage` with the app down). Never fresh.
