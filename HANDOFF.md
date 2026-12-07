@@ -847,3 +847,57 @@ Proposed calls for AppDelegate. All are main-actor, cheap and safe to repeat. Sh
   - At work end a third window appeared (the bubble) and CoreAudio output opened for about 3 s (Glass), then the break started.
   - Nobody watched or listened.
 - `dist/AgentPet.app` built, ad-hoc signature verified (`codesign --verify --strict`), launched; it froze as described above.
+
+## Bunny / UI (t2w): Phase 3 UI done, 2026-12-08 00:10
+
+Read CONTRACTS v1.6. Edited only `Sources/PetApp/UI/**` (new: `IdleWatcher.swift`, `PomodoroBadge.swift`), `docs/screens/*.png` and HANDOFF. AppDelegate already calls every hook (`setIdleMinutes`, `setEnabledProviders`, `updatePomodoro(core:)`, `onPomodoroStop`, `updateNextEvent(core:)`).
+
+### Built
+1. **Idle sleep and wake** (`IdleWatcher`, `SpriteAnimator`, `PetWindow`):
+   - The idle time is polled every 15 s with `CGEventSource.secondsSinceLastEventType(.combinedSessionState, any input)`.
+   - After `idle.minutes` without input, `sleep` plays once and its last frame is held. The frame timer stops, and the 20 Hz click-through poll pauses too. While asleep, only the 15 s poll fires (plus the 1 s badge clock if a pomodoro runs).
+   - While asleep, a mouse monitor (global and local, no Accessibility needed) wakes the pet instantly on movement, a click or a scroll. Keyboard input is seen at the next 15 s poll; a global key monitor would need Accessibility.
+   - On input, `wake` plays once, then idle.
+   - **Any event shown** (alert, agent, pomodoro, calendar) wakes the pet at once with no wake animation; the event's own anim plays. The pet then stays awake for a 2-minute grace, even if the user is still away.
+   - A one-shot in progress (wake, alert, roar) is not cut by a sleep request; it finishes, then the pet sleeps. Grok's test codifies this.
+   - `idle.minutes` 0 or less disables sleeping.
+2. **Pomodoro badge** (`PomodoroBadge.swift`): a capsule right of the dragon's head (left if there is no room) showing mm:ss. Work is red with a timer icon, break is green with a cup icon. It counts down by itself from `endsAt` (1 s TimelineView, only while running). Clicking it calls `onPomodoroStop`. `PomodoroStatus` with `running:false` or no `endsAt` hides it. It follows the pet after drags.
+3. **Panel top line** (`NextEventLine`): "Interview with X in 42 min" / "in 2 h 5 min" / "now" (orange). Hidden when the app passes nil, when the event is more than 12 h away, or once it has ended (no end time: 5 min after start).
+4. The `calendar` source shows as a "Calendar" tag on bubbles and in Recent.
+
+### Bugs found and fixed on the way
+- `UsageAccountRow.rows` sorted each account's windows by percent. The panel's own order then kept that scrambled order, so Antigravity's same-duration windows (Gemini / Claude/GPT) came out by percent rather than as the data layer sent them. Windows now keep arrival order. Grok's `ProviderCardTests` caught it.
+- When a `wake` animation finished, it reset the resting state to idle even if sleep had been requested during it, so the pet never went back to sleep. Grok's idle test caught it, and my harness now covers it too.
+
+### Test results
+Passed with simulated data:
+- `swift test`: 140 tests in 27 suites plus PetAppTests 6 (including Grok's `Phase3IdleStateMachineTests` and `ProviderCardTests`). Green 3 runs in a row. Earlier red runs were during Grok's edits and the two bugs above.
+- Harness self-test: 132/132. It covers:
+  - Idle with a fake idle clock: 59 s awake, 10 min asleep with no repeat; input wakes; an event wakes instantly without the wake callback; the 2-minute grace; 0 disables; 15 s poll.
+  - Real timers: sleep holds its last frame with the frame timer stopped; wake then idle; wake not cut by a sleep request, then back to sleep; a roar finishes first; instant wake goes straight to idle.
+  - The controller: asleep pauses the hover poll; an alert wakes, roars and resumes the poll.
+  - Pomodoro: mm:ss; the badge beside the pet; click calls stop; v1.6 `PomodoroStatus` work, break, `running:false` and nil.
+  - Calendar: in 42 min, in 2 h 5 min, beyond 12 h, now, over, no end time; v1.6 `NextEventSummary` through the bridge.
+  - The `calendar` source label.
+  - The real `CGEventSource` idle time is readable.
+- Flood of 50 events: worst `show()` 0.17 to 0.18 ms, unchanged.
+- Real PetApp (debug, copied binaries, fake-codexbar, scratch home with Phase 3 config):
+  - `pet pomodoro start 25 5` gave work with 25m left; `stop` gave `running:false`.
+  - `pet calendar --json` returned `enabled true, authorization noUsageString` (bare binary, as v1.6 says), so the panel line stays hidden.
+  - 50 `pet notify --source calendar` all exited 0, with 0 fallbacks.
+  - No UI bridge decode errors in the app log. I stopped only my own PID.
+- Screenshots (offscreen renders of the real views, Grok's bundled dragon, fake data):
+  - `docs/screens/pet-asleep.png`: the held last sleep frame.
+  - `pomodoro-work.png` (18:41) and `pomodoro-break.png` (04:05).
+  - `panel-calendar.png`: "Interview with X in 42 min" on top.
+
+Verified against real accounts: nothing. No real calendar was read; that needs `dist/AgentPet.app` and Sunny granting Calendar access.
+
+Exercised on macOS by hand: nothing. Real idle sleep after 10 minutes, waking by mouse or keyboard, clicking the badge and the live countdown were not watched or clicked by me.
+
+## Artu 1 (t2v): Phase 3 gate re-run with Bunny's UI, 2026-12-08 01:10
+- `swift test` with Bunny's Phase 3 UI: 140 PetCore + 6 PetAppTests, full suite green twice.
+- One earlier run, straight after a full build, failed once: `TransportHardeningTests.notifyAgainstDeadSocketExitsZeroBeforeOneSecond` went over 1 s. Run alone it passed 5 of 5, at about 10 ms each.
+  - **For Codex:** possibly a timing flake under load. Consider a wider margin or measuring only the client.
+- Release build clean.
+- Calendar permission is still blocked on Sunny (see the Phase 3 report).

@@ -159,7 +159,9 @@ struct UsageAccountRow: Identifiable, Equatable {
                 : rs.contains { $0.freshness != .fresh } ? .stale : .fresh
             return UsageAccountRow(
                 id: key, provider: first.provider, label: first.label, primary: primary,
-                windows: rs.sorted { ($0.usedPercent ?? -1) > ($1.usedPercent ?? -1) },
+                // Arrival order (the data layer's order). The panel orders windows itself (UsageLayout);
+                // a sort by percent here scrambled same-duration windows such as Antigravity's groups.
+                windows: rs,
                 asOf: rs.compactMap(\.fetchedAt).min(), freshness: freshness,
                 errorMessage: rs.compactMap(\.errorMessage).first)
         }

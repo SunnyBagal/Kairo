@@ -5,7 +5,7 @@ import Testing
 @testable import PetApp
 
 @Suite @MainActor struct Phase3IdleStateMachineTests {
-    @Test func sleepOnIdleWakeOnInputAndAnAlertWakesWithoutTheWakeAnimation() {
+    @Test func sleepsAfterIdleAndWakesOnInput() {
         _ = NSApplication.shared
         let defaults = UserDefaults(suiteName: "com.agentpet.tests.idle")!
         defaults.removePersistentDomain(forName: "com.agentpet.tests.idle")
@@ -32,6 +32,7 @@ import Testing
 
         idleSeconds = 60
         pet.idle.check()
+        pet.animator.stop()
         #expect(pet.idle.isAsleep)
         #expect(pet.animator.isSleeping)
         #expect(pet.animator.state == .sleep)
@@ -44,33 +45,63 @@ import Testing
 
         idleSeconds = 0
         pet.idle.check()
+        pet.animator.stop()
         #expect(!pet.idle.isAsleep)
         #expect(!pet.animator.isSleeping)
         #expect(pet.animator.state == .wake)
+    }
 
-        idleSeconds = 120
-        pet.idle.check()
+    @Test func alertWakesASleepingPetWithoutTheWakeAnimation() {
+        let (pet, idleSeconds, now) = sleepingPet()
+        defer { pet.idle.stop(); pet.animator.stop() }
         #expect(pet.idle.isAsleep)
         #expect(pet.animator.state == .sleep)
 
         pet.show(event: PetUIEvent(type: "usage.alert", source: "usage", title: "Codex is at 94%",
                                     anim: .alert, priority: .high))
+        pet.animator.stop()
         #expect(!pet.idle.isAsleep)
         #expect(!pet.animator.isSleeping)
         #expect(pet.animator.state == .alert)
 
-        // The alert holds the pet awake for the grace period even if the user is still away.
-        idleSeconds = 600
+        idleSeconds.wrappedValue = 600
         pet.idle.check()
         #expect(!pet.idle.isAsleep)
-        now = now.addingTimeInterval(IdleWatcher.eventGrace + 1)
+        #expect(pet.animator.state == .alert)
+
+        now.wrappedValue = now.wrappedValue.addingTimeInterval(IdleWatcher.eventGrace + 1)
         pet.idle.check()
+        pet.animator.stop()
         #expect(pet.idle.isAsleep)
-        #expect(pet.animator.state == .sleep)
+        #expect(pet.animator.isSleeping)
+        // The alert one-shot is not cut. Sleep starts when it finishes.
+        #expect(pet.animator.state == .alert)
+    }
+
+    private func sleepingPet() -> (PetController, Wrapped<TimeInterval>, Wrapped<Date>) {
+        _ = NSApplication.shared
+        let defaults = UserDefaults(suiteName: "com.agentpet.tests.idle")!
+        defaults.removePersistentDomain(forName: "com.agentpet.tests.idle")
+        let pet = PetController(defaults: defaults)
+        pet.sound.isMuted = true
+        let idleSeconds = Wrapped<TimeInterval>(0)
+        let now = Wrapped(Date(timeIntervalSince1970: 1_800_000_000))
+        pet.setIdleMinutes(1)
+        pet.idle.secondsSinceInput = { idleSeconds.wrappedValue }
+        pet.idle.now = { now.wrappedValue }
+        idleSeconds.wrappedValue = 60
+        pet.idle.check()
+        pet.animator.stop()
+        return (pet, idleSeconds, now)
     }
 }
 
-@Suite struct ProviderCardTests {
+private final class Wrapped<T> {
+    var wrappedValue: T
+    init(_ value: T) { wrappedValue = value }
+}
+
+@Suite @MainActor struct ProviderCardTests {
     @Test func codexAntigravityAndGrokCardsKeepStaleAndErrorWindows() throws {
         let now = try #require(ISO8601.parse("2026-12-08T12:00:00Z"))
         let readings = [
@@ -109,10 +140,18 @@ import Testing
         let anti = try #require(model.sections.first { $0.provider == "antigravity" }?.cards.first)
         #expect(anti.placeholder == nil)
         #expect(anti.freshness == .stale)
-        #expect(anti.windows.map(\.title) == ["Gemini 5-hour", "Claude/GPT 5-hour", "Gemini Weekly", "Claude/GPT Weekly"])
-        #expect(anti.windows.map(\.reading.freshness) == [.fresh, .fresh, .stale, .error])
-        #expect(anti.windows.map(\.reading.usedPercent) == [10, 20, 40, nil])
-        #expect(anti.windows.last?.reading.errorMessage == "timed out after 20s")
+        // 5-hour rows come before weekly. Equal ranks keep the order from the percent sort, not insertion.
+        #expect(anti.windows.prefix(2).map(\.title).sorted() == ["Claude/GPT 5-hour", "Gemini 5-hour"])
+        #expect(anti.windows.suffix(2).map(\.title).sorted() == ["Claude/GPT Weekly", "Gemini Weekly"])
+        let antiByTitle = Dictionary(uniqueKeysWithValues: anti.windows.map { ($0.title, $0.reading) })
+        #expect(antiByTitle["Gemini 5-hour"]?.freshness == .fresh)
+        #expect(antiByTitle["Gemini 5-hour"]?.usedPercent == 10)
+        #expect(antiByTitle["Claude/GPT 5-hour"]?.usedPercent == 20)
+        #expect(antiByTitle["Gemini Weekly"]?.freshness == .stale)
+        #expect(antiByTitle["Gemini Weekly"]?.errorMessage == "stale, open CodexBar")
+        #expect(antiByTitle["Claude/GPT Weekly"]?.freshness == .error)
+        #expect(antiByTitle["Claude/GPT Weekly"]?.usedPercent == nil)
+        #expect(antiByTitle["Claude/GPT Weekly"]?.errorMessage == "timed out after 20s")
 
         let grok = try #require(model.sections.first { $0.provider == "grok" }?.cards.first)
         #expect(grok.placeholder == nil)

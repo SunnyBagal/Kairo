@@ -184,15 +184,14 @@ final class SpriteAnimator {
 
     var isTimerRunning: Bool { timer != nil }
 
-    /// Fall asleep: play `sleep` once and hold its last frame. A one-shot in progress (e.g. a roar)
-    /// finishes first, then the pet goes to sleep.
+    /// Fall asleep: play `sleep` once and hold its last frame. A one-shot in progress (wake, alert, roar)
+    /// is not cut: it finishes, then the pet goes to sleep.
     func sleepAndHold() {
         isSleeping = true
         restingState = .sleep
         if state.loops { switchTo(.sleep) }
         resume()
     }
-
     /// Input woke the pet: play `wake` once, then idle.
     func wakeUp() {
         guard isSleeping else { return }
@@ -254,7 +253,8 @@ final class SpriteAnimator {
             frameIndex = 0
         } else {
             // One-shot finished. Waking up lands in idle; anything else returns to the resting state.
-            if state == .wake { restingState = .idle }
+            // (unless sleep was requested meanwhile: then the pet goes back to sleep).
+            if state == .wake && !isSleeping { restingState = .idle }
             state = restingState
             frameIndex = 0
         }
