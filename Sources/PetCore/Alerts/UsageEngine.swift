@@ -1,0 +1,241 @@
+import Foundation
+
+/// One crossing of the threshold by one account window.
+public struct Crossing: Sendable, Hashable {
+    public var key: String
+    public var reading: UsageReading
+    public var message: String
+}
+
+/// Pure core of Phase 1 (CONTRACTS.md section 3): merges fetch results, decides freshness, labels
+/// accounts, fires alerts, builds panel readings, and returns the next persisted state.
+/// No I/O and no clock: `now` is passed in.
+public enum UsageEngine {
+    public struct Output: Sendable {
+        public var readings: [UsageReading]
+        public var state: PetState
+        public var crossings: [Crossing]
+        /// ONE event for all crossings of this refresh, or nil.
+        public var alertEvent: PetEvent?
+    }
+
+    // MARK: keys, messages, labels
+
+    public static func alertKey(provider: String, accountId: String, windowKind: String, resetsAt: Date?) -> String {
+        "\(provider)|\(accountId)|\(windowKind)|\(resetsAt.map(ISO8601.minute) ?? "none")"
+    }
+
+    public static func message(label: String, usedPercent: Double, windowKind: String) -> String {
+        "\(label) has used \(Int(usedPercent.rounded(.down)))% of its \(WindowKind.humanName(windowKind)) limit"
+    }
+
+    /// "<Provider> <Label>" if config maps the email, else "<Provider>"; duplicates get " (<local part>)".
+    public static func labels(for accounts: [(provider: String, accountId: String, email: String?)], config: PetConfig) -> [String: String] {
+        var base: [String: String] = [:]
+        for a in accounts {
+            let p = ProviderNames.display(a.provider)
+            let email = a.email ?? (a.accountId.contains("@") ? a.accountId : nil)
+            base["\(a.provider)|\(a.accountId)"] = config.label(forEmail: email).map { "\(p) \($0)" } ?? p
+        }
+        var counts: [String: Int] = [:]
+        for name in base.values { counts[name, default: 0] += 1 }
+        var out: [String: String] = [:]
+        for (key, name) in base {
+            if counts[name]! > 1 {
+                let id = String(key.split(separator: "|", maxSplits: 1).last ?? "")
+                let local = id.split(separator: "@").first.map(String.init) ?? id
+                out[key] = "\(name) (\(local))"
+            } else {
+                out[key] = name
+            }
+        }
+        return out
+    }
+
+    // MARK: merge
+
+    struct MergedWindow {
+        var kind: String
+        var usedPercent: Double
+        var resetsAt: Date?
+        var fresh: Bool
+        var updatedAt: Date?
+    }
+
+    struct MergedAccount {
+        var provider: String
+        var accountId: String
+        var email: String?
+        var windows: [String: MergedWindow] = [:]
+        var billing: String?
+        var billingFresh = false
+        var updatedAt: Date?
+        var anyFresh = false
+        var key: String { "\(provider)|\(accountId)" }
+    }
+
+    static func isFresh(_ a: RawAccount, fetchedAt: Date, now: Date, maxAge: TimeInterval) -> Bool {
+        if let u = a.updatedAt, now.timeIntervalSince(u) > maxAge { return false }
+        return now.timeIntervalSince(fetchedAt) <= maxAge
+    }
+
+    /// Fresh beats stale; then newer updatedAt; then higher percent.
+    static func better(_ a: MergedWindow, than b: MergedWindow) -> Bool {
+        if a.fresh != b.fresh { return a.fresh }
+        let au = a.updatedAt ?? .distantPast, bu = b.updatedAt ?? .distantPast
+        if au != bu { return au > bu }
+        return a.usedPercent > b.usedPercent
+    }
+
+    /// Same account seen through several invocations becomes one account.
+    static func merge(_ results: [FetchResult], now: Date, maxAge: TimeInterval) -> [String: MergedAccount] {
+        var out: [String: MergedAccount] = [:]
+        for result in results {
+            for a in result.accounts {
+                let fresh = isFresh(a, fetchedAt: result.fetchedAt, now: now, maxAge: maxAge)
+                let key = "\(a.provider)|\(a.accountId)"
+                var m = out[key] ?? MergedAccount(provider: a.provider, accountId: a.accountId, email: a.email)
+                m.email = m.email ?? a.email
+                m.anyFresh = m.anyFresh || fresh
+                if let u = a.updatedAt, m.updatedAt.map({ u > $0 }) ?? true { m.updatedAt = u }
+                if let b = a.billingDetail, m.billing == nil || (fresh && !m.billingFresh) {
+                    m.billing = b
+                    m.billingFresh = fresh
+                }
+                for w in a.windows {
+                    let cand = MergedWindow(kind: w.kind, usedPercent: w.usedPercent, resetsAt: w.resetsAt, fresh: fresh, updatedAt: a.updatedAt)
+                    if let cur = m.windows[w.kind], !better(cand, than: cur) { continue }
+                    m.windows[w.kind] = cand
+                }
+                out[key] = m
+            }
+        }
+        return out
+    }
+
+    // MARK: run
+
+    public static func run(previous: PetState, results: [FetchResult], config: PetConfig, now: Date) -> Output {
+        let maxAge = config.maxReadingAgeSeconds
+        let merged = merge(results, now: now, maxAge: maxAge)
+        let enabled = config.enabledProviders.map(\.id)
+        let fetchedProviders = Set(results.map(\.provider))
+        var state = previous
+        state.lastRefresh = now
+
+        var providerErrors: [String: [String]] = [:]
+        for r in results where !r.errors.isEmpty { providerErrors[r.provider, default: []].append(contentsOf: r.errors) }
+
+        // Last good of accounts not seen this time, for enabled providers, younger than 7 days.
+        let carried = previous.lastGood.filter {
+            merged[$0.accountKey] == nil && enabled.contains($0.provider) && now.timeIntervalSince($0.fetchedAt) < 7 * 86400
+        }
+
+        var accountList: [(provider: String, accountId: String, email: String?)] = merged.values.map { ($0.provider, $0.accountId, $0.email) }
+        var seenCarried = Set<String>()
+        for r in carried where seenCarried.insert(r.accountKey).inserted {
+            accountList.append((r.provider, r.accountId, nil))
+        }
+        let names = labels(for: accountList, config: config)
+
+        // Alerts: fresh, numeric, >= threshold, reset in the future, key never fired.
+        var crossings: [Crossing] = []
+        for m in merged.values {
+            let label = names[m.key] ?? ProviderNames.display(m.provider)
+            for w in m.windows.values where w.fresh && w.usedPercent >= config.threshold {
+                if let reset = w.resetsAt, reset <= now { continue }
+                let key = alertKey(provider: m.provider, accountId: m.accountId, windowKind: w.kind, resetsAt: w.resetsAt)
+                guard state.firedAlerts[key] == nil else { continue }
+                state.firedAlerts[key] = now
+                let reading = UsageReading(provider: m.provider, accountId: m.accountId, label: label, windowKind: w.kind,
+                                           usedPercent: w.usedPercent, resetsAt: w.resetsAt, fetchedAt: now, freshness: .fresh)
+                crossings.append(Crossing(key: key, reading: reading,
+                                          message: message(label: label, usedPercent: w.usedPercent, windowKind: w.kind)))
+            }
+        }
+        crossings.sort { ($0.reading.label, WindowKind.sortRank($0.reading.windowKind)) < ($1.reading.label, WindowKind.sortRank($1.reading.windowKind)) }
+
+        // Prune fired keys 8 days after their reset (or after firing when there is no reset).
+        state.firedAlerts = state.firedAlerts.filter { key, firedAt in
+            let resetPart = key.split(separator: "|").last.map(String.init) ?? "none"
+            return now.timeIntervalSince(ISO8601.parseMinute(resetPart) ?? firedAt) < 8 * 86400
+        }
+
+        // Panel readings.
+        var readings: [UsageReading] = []
+        for m in merged.values {
+            let label = names[m.key] ?? ProviderNames.display(m.provider)
+            let ageNote = "reading is older than \(Int(maxAge / 60)) min"
+            for w in m.windows.values {
+                readings.append(UsageReading(
+                    provider: m.provider, accountId: m.accountId, label: label, windowKind: w.kind,
+                    usedPercent: w.usedPercent, resetsAt: w.resetsAt,
+                    fetchedAt: w.fresh ? now : (w.updatedAt ?? now),
+                    freshness: w.fresh ? .fresh : .stale,
+                    errorMessage: w.fresh ? nil : (providerErrors[m.provider]?.first ?? ageNote)))
+            }
+            if let b = m.billing {
+                readings.append(UsageReading(
+                    provider: m.provider, accountId: m.accountId, label: label, windowKind: WindowKind.billing,
+                    usedPercent: nil, resetsAt: nil, fetchedAt: m.billingFresh ? now : (m.updatedAt ?? now),
+                    freshness: m.billingFresh ? .fresh : .stale, detail: b,
+                    errorMessage: m.billingFresh ? nil : (providerErrors[m.provider]?.first ?? ageNote)))
+            }
+        }
+        for var r in carried {
+            r.label = names[r.accountKey] ?? r.label
+            r.freshness = .stale
+            r.errorMessage = providerErrors[r.provider]?.first
+                ?? (fetchedProviders.contains(r.provider) ? "not returned in last refresh" : "not fetched yet")
+            readings.append(r)
+        }
+        let providersWithRows = Set(readings.map(\.provider))
+        for p in enabled where !providersWithRows.contains(p) {
+            guard let err = providerErrors[p]?.first else { continue }
+            readings.append(UsageReading(provider: p, accountId: "unknown", label: ProviderNames.display(p),
+                                         windowKind: WindowKind.none, usedPercent: nil, resetsAt: nil,
+                                         fetchedAt: now, freshness: .error, errorMessage: err))
+        }
+        readings = sorted(readings, config: config)
+
+        // Last good: replace accounts that were fresh now; keep the rest (7 days).
+        let freshNow = readings.filter { $0.freshness == .fresh }
+        let freshAccounts = Set(freshNow.map(\.accountKey))
+        let allProviders = Set(config.providers.map(\.id))
+        state.lastGood = (previous.lastGood.filter { !freshAccounts.contains($0.accountKey) } + freshNow)
+            .filter { allProviders.contains($0.provider) && now.timeIntervalSince($0.fetchedAt) < 7 * 86400 }
+        state.lastGood = sorted(state.lastGood, config: config)
+
+        return Output(readings: readings, state: state, crossings: crossings, alertEvent: alertEvent(crossings, now: now))
+    }
+
+    /// CONTRACTS.md section 2: one usage.alert event per refresh.
+    public static func alertEvent(_ crossings: [Crossing], now: Date) -> PetEvent? {
+        guard !crossings.isEmpty else { return nil }
+        return PetEvent(type: "usage.alert", source: "agentpet", title: "Usage limit",
+                        body: crossings.map(\.message).joined(separator: "\n"),
+                        anim: .roar, priority: .high,
+                        dedupeKey: crossings.map(\.key).sorted().joined(separator: ","), ttlSeconds: 3600)
+    }
+
+    /// Readings from persisted state only (app start, or `pet usage` with the app down). Never fresh.
+    public static func readingsFromState(_ state: PetState, config: PetConfig) -> [UsageReading] {
+        let accounts = Dictionary(grouping: state.lastGood, by: \.accountKey).values.compactMap(\.first)
+            .map { (provider: $0.provider, accountId: $0.accountId, email: String?.none) }
+        let names = labels(for: accounts, config: config)
+        return sorted(state.lastGood.map { r in
+            var r = r
+            r.freshness = .stale
+            r.label = names[r.accountKey] ?? r.label
+            return r
+        }, config: config)
+    }
+
+    static func sorted(_ rs: [UsageReading], config: PetConfig) -> [UsageReading] {
+        let order = Dictionary(uniqueKeysWithValues: config.providers.map(\.id).enumerated().map { ($1, $0) })
+        return rs.sorted {
+            (order[$0.provider] ?? 99, $0.label, WindowKind.sortRank($0.windowKind)) <
+            (order[$1.provider] ?? 99, $1.label, WindowKind.sortRank($1.windowKind))
+        }
+    }
+}

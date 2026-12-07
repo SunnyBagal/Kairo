@@ -1,0 +1,118 @@
+import Foundation
+
+public struct ProviderSpec: Codable, Sendable, Hashable {
+    public var id: String
+    public var allAccounts: Bool
+    public var enabled: Bool
+
+    public init(id: String, allAccounts: Bool = false, enabled: Bool = true) {
+        self.id = id
+        self.allAccounts = allAccounts
+        self.enabled = enabled
+    }
+
+    enum CodingKeys: String, CodingKey { case id, allAccounts, enabled }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        allAccounts = try c.decodeIfPresent(Bool.self, forKey: .allAccounts) ?? false
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+    }
+}
+
+/// config.json (CONTRACTS.md section 6). Every key optional.
+public struct PetConfig: Codable, Sendable, Equatable {
+    public var threshold: Double
+    public var refreshSeconds: Double
+    public var fetchTimeoutSeconds: Double
+    public var maxReadingAgeSeconds: Double
+    public var labels: [String: String]
+    public var providers: [ProviderSpec]
+
+    public static let defaultProviders: [ProviderSpec] = [
+        .init(id: "claude", allAccounts: true),
+        .init(id: "codex", allAccounts: true),
+        .init(id: "cursor", allAccounts: true),
+        .init(id: "grok", allAccounts: true),
+        .init(id: "gemini", enabled: false),
+        .init(id: "devin", enabled: false),
+    ]
+
+    public init(threshold: Double = 90, refreshSeconds: Double = 300, fetchTimeoutSeconds: Double = 20,
+                maxReadingAgeSeconds: Double = 900, labels: [String: String] = [:],
+                providers: [ProviderSpec] = PetConfig.defaultProviders) {
+        self.threshold = threshold
+        self.refreshSeconds = refreshSeconds
+        self.fetchTimeoutSeconds = fetchTimeoutSeconds
+        self.maxReadingAgeSeconds = maxReadingAgeSeconds
+        self.labels = labels
+        self.providers = providers
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case threshold, refreshSeconds, fetchTimeoutSeconds, maxReadingAgeSeconds, labels, providers
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = PetConfig()
+        threshold = min(100, max(1, try c.decodeIfPresent(Double.self, forKey: .threshold) ?? d.threshold))
+        refreshSeconds = max(30, try c.decodeIfPresent(Double.self, forKey: .refreshSeconds) ?? d.refreshSeconds)
+        fetchTimeoutSeconds = min(120, max(1, try c.decodeIfPresent(Double.self, forKey: .fetchTimeoutSeconds) ?? d.fetchTimeoutSeconds))
+        maxReadingAgeSeconds = try c.decodeIfPresent(Double.self, forKey: .maxReadingAgeSeconds) ?? d.maxReadingAgeSeconds
+        labels = try c.decodeIfPresent([String: String].self, forKey: .labels) ?? d.labels
+        providers = try c.decodeIfPresent([ProviderSpec].self, forKey: .providers) ?? d.providers
+    }
+
+    public var enabledProviders: [ProviderSpec] { providers.filter(\.enabled) }
+
+    /// Case-insensitive label lookup by email.
+    public func label(forEmail email: String?) -> String? {
+        guard let email = email?.lowercased() else { return nil }
+        return labels.first { $0.key.lowercased() == email }?.value
+    }
+
+    /// Loads config.json. Missing: writes the default (the app never overwrites an existing file).
+    /// Broken: defaults plus the parse error.
+    public static func load(paths: PetPaths, createIfMissing: Bool = true) -> (PetConfig, String?) {
+        let url = paths.configURL
+        guard let data = try? Data(contentsOf: url) else {
+            let def = PetConfig()
+            if createIfMissing, !FileManager.default.fileExists(atPath: url.path) {
+                try? paths.ensureDirectory()
+                try? AtomicFile.write(PetJSON.encoder(pretty: true).encode(def), to: url)
+            }
+            return (def, nil)
+        }
+        do {
+            return (try JSONDecoder().decode(PetConfig.self, from: data), nil)
+        } catch {
+            return (PetConfig(), "config.json is invalid, using defaults")
+        }
+    }
+}
+
+public struct PetPaths: Sendable {
+    public var root: URL
+
+    public init(root: URL) { self.root = root }
+
+    /// `AGENTPET_HOME` if set, else ~/Library/Application Support/AgentPet.
+    public static func `default`(environment: [String: String] = ProcessInfo.processInfo.environment) -> PetPaths {
+        if let home = environment["AGENTPET_HOME"], !home.isEmpty {
+            return PetPaths(root: URL(fileURLWithPath: home, isDirectory: true))
+        }
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return PetPaths(root: base.appendingPathComponent("AgentPet", isDirectory: true))
+    }
+
+    public var socketURL: URL { root.appendingPathComponent("pet.sock") }
+    public var configURL: URL { root.appendingPathComponent("config.json") }
+    public var stateURL: URL { root.appendingPathComponent("state.json") }
+    public var logURL: URL { root.appendingPathComponent("logs/agentpet.log") }
+
+    public func ensureDirectory() throws {
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+}
