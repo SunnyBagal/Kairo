@@ -1,4 +1,4 @@
-# Kairo contracts (v1.7)
+# Kairo contracts (v1.8)
 
 Owner: **Artu 1 (t2v)**. Only Artu 1 edits this file. Need a change? Ask under "Artu 1" in HANDOFF.md.
 Every lane reads this before coding. Code must match these shapes exactly. JSON keys are camelCase.
@@ -128,7 +128,7 @@ Fake binary for tests and UI work: `scripts/fake-codexbar` (set `CODEXBAR_PATH` 
 
 ## 3b. Cost history (v1.4)
 
-`CostMonitor` runs `codexbar cost --provider <p> --format json --days <costDays>` for `claude`, `codex`, `cursor` and (v1.5) `antigravity`, every `costRefreshSeconds` (default 900; it scans logs), with its own timeout per invocation (`costTimeoutSeconds`, default 120). It never runs inside the usage refresh, so a slow scan cannot delay an alert. Other enabled providers (Grok) get a `noHistory` series and codexbar is not run for them.
+`CostMonitor` runs `codexbar cost --provider <p> --format json --days <costDays>` for `claude`, `codex`, `cursor` and (v1.5) `antigravity`, every `costRefreshSeconds` (v1.8: from `history.refreshMinutes`, default 60 min; it scans logs), with its own timeout per invocation (`costTimeoutSeconds`, default 120). It never runs inside the usage refresh, so a slow scan cannot delay an alert. Other enabled providers (Grok) get a `noHistory` series and codexbar is not run for them.
 
 Same read-only sandbox as section 3 (Antigravity reads its login under `~/.gemini`, which stays write-denied), with one addition for cost runs only: writes are allowed under `~/Library/Caches/CodexBar/cost-usage` and `~/Library/Caches/CodexBar/model-pricing`, CodexBar's own scan and price caches (without them `codexbar cost` fails with "The file couldn't be saved"). Every `~/.claude*` directory is write-denied (usage and cost runs).
 
@@ -207,6 +207,8 @@ kairo pomodoro start [WORK] [BREAK]     (v1.6; minutes, also work=50 break=10; d
 kairo pomodoro stop
 kairo pomodoro status [--json]
 kairo calendar [--json]
+kairo panel [--json]                  (v1.8) the tabbed panel's model; needs the app
+kairo stats [--json]                  (v1.8) memory, CPU, codexbar runs, scan times, live child groups
 kairo --help
 ```
 Defaults: `--source cli`, `--type notify`, `--anim alert`, `--priority normal`, `--body ""`.
@@ -266,7 +268,8 @@ config.json (every key optional):
   "fetchTimeoutSeconds": 20,
   "alertSound": "Glass",
   "costRefreshSeconds": 900,
-  "costDays": 7,
+  "costDays": 30,
+  "history": {"refreshMinutes": 60},
   "costTimeoutSeconds": 120,
   "claudeConfigDirs": ["~/.claude", "~/.claude-b"],
   "pomodoro": {"work": 25, "break": 5},
@@ -294,7 +297,7 @@ state.json:
   "lastRefresh": "2026-12-07T15:32:20Z"
 }
 ```
-`costRefreshSeconds` (min 300), `costDays` (1 to 31), `costTimeoutSeconds` (10 to 300), `claudeConfigDirs` (v1.4, optional; omit for auto-discovery): see section 3b.
+`costRefreshSeconds` (min 300; overrides `history.refreshMinutes` when set), `costDays` (1 to 31, v1.8 default 30), v1.8 `history.refreshMinutes` (5 to 1440, default 60), `costTimeoutSeconds` (10 to 300), `claudeConfigDirs` (v1.4, optional; omit for auto-discovery): see section 3b.
 v1.6: `pomodoro.work` 1 to 180 and `pomodoro.break` 1 to 60 (minutes, clamped); `calendar.enabled` (default true); `calendar.reminderMinutes` 1 to 240, unique, at most 5, sorted descending (default [15, 5]); `idle.minutes` 1 to 240 (default 10; passed to the UI, which detects idle itself).
 `alertSound` (v1.3, optional): macOS system sound name played for `priority: high` events, or `"none"`. Read at app start.
 A corrupt state.json is renamed to `state.json.corrupt` and the app starts empty. Nothing is ever written to `~/.claude`, `~/.codex`, `~/.gemini`, `~/.codexbar` or the Keychain.
@@ -378,6 +381,44 @@ AgentPet is now **Kairo**. Contract shapes (PetEvent, UsageReading, CostSeries, 
 **install-app** quits both apps (bundle ids `com.sunnybagal.kairo` and `com.sunnybagal.agentpet`), installs `~/Applications/Kairo.app`, removes exactly `~/Applications/AgentPet.app` (exact-path guard; the AgentPet data folder is kept), and links `~/.local/bin/kairo` and `~/.local/bin/pet`.
 
 **Re-grant after the rename** (new bundle id): Calendar access, Launch at Login (an AgentPet login item belongs to the old app; remove it in System Settings > General > Login Items), and any Downloads access the personal sprite skin needed.
+
+## 14. v0.2 data layer: tabbed panel, pace, stats, process hygiene (v1.8)
+
+Everything is additive; v1.7 clients keep working.
+
+**14.1 New fields.**
+- `UsageReading.plan` (string or null): CodexBar's `loginMethod`, else `planObservation.rawPlan` ("Pro", "plus", "SuperGrok"); validated like titles.
+- `UsageReading.windowMinutes` (int or null, derived, always encoded, ignored on decode): from `windowKind` ("5h" 300, "weekly" 10080, "<n>d", "<n>h", "<n>m", any "-group" suffix ignored); null for slots, billing and error rows.
+- `DailyUsage.models`: `[{name, totalTokens, costUSD|null}]` from CodexBar's `modelBreakdowns` (merged by name when days are summed). Empty when absent; a pre-v1.8 cost.json decodes with `[]`.
+
+**14.2 Pace** (`PaceMath`). L = windowMinutes, start = resetsAt - L, elapsed = clamp((now - start) / L, 0, 1), used = usedPercent / 100.
+- used > elapsed: deficit, N = round((used - elapsed) * 100); rate = used / max(elapsed seconds, 60 s); runs out at now + (1 - used) / rate. Text `"N% in deficit · Runs out in <d h | h m | m>"` if that is before resetsAt, `"... · Runs out now"` at 100 %, else `"N% in deficit · Lasts until reset"`.
+- otherwise reserve, N = round((elapsed - used) * 100), `"N% in reserve · Lasts until reset"`.
+- No pace (null) without usedPercent, windowMinutes or resetsAt, or when now >= resetsAt.
+- Reset text: `"Resets in 4h 50m"`, `"Resets in 12m"`, `"Resets in 2d 3h"` (floored), `"Resets now"` under a minute. Updated text: `"Updated just now"` (< 1 min), `"Updated N min ago"`, `"Updated N h ago"`, `"Updated N d ago"`.
+
+**14.3 Panel model** (`PanelBuilder`, pure; op `panel`, `kairo panel [--json]`). `PanelModel {generatedAt, tabs, overview, providers, calendar}`.
+- Tabs: Overview, one per enabled provider (config order), Calendar. Each tab has a letter `badge` or an SF Symbol and an `accent` colour (#RRGGBB, our own palette, not brand logos).
+- `ProviderPage {provider, name, accent, accounts, sharedHistory, errorMessage}`. Claude: Personal then Work (switch), then other accounts; grouping, "not set up" and history placement exactly as in v1.4/v1.5 (a combined Claude series is one shared block "Claude (both accounts combined)" and per-account series are not shown again; unattributed logs and per-account series without a card get their own labelled block).
+- `AccountPage {label, displayName, accountId, plan, updated, fetchedAt, freshness, problem, notSetUp, noData, labelAssumed, windows, history, historyIsShared}`.
+- `WindowLine {kind, title, windowMinutes, usedPercent, leftPercent, resetsAt, resetText, pace, freshness, errorMessage, detail, isBilling}`; order: slot primary, secondary, tertiary, then 5-hour kinds, weekly kinds, others, billing; data order within a group.
+- `HistoryBlock {title, state, attribution, errorMessage, fetchedAt, days, stats, recentWindows, topModel}`:
+  - `days`: the 30 local days ending today; days before the series' first day are `missing` (unknown, not zero).
+  - `stats` (`StatsGrid`): `todayCostUSD`, `todayTokens`, `cost30dUSD` (+ `cost30dPartial`), `tokens30d`, `requests30d`. A field is null when the data does not have it, **never a fake 0**: costs sum only priced days that had usage; usage with no priced day gives null; `requests30d` is always null (CodexBar's cost JSON has no request count).
+  - `recentWindows`: four 7-day windows ending today ("This week", "Last week", "2 weeks ago", "3 weeks ago") with cost (same rule), tokens and `partial` (a day missing, unpriced or partly priced).
+  - `topModel`: over the same 30 days (never future days): the model with the most priced cost, else the most tokens (footnote says which); null without breakdowns.
+- `OverviewRow {tab, accountKey, label, fiveHourPercent, weeklyPercent, worstPace, freshness, notSetUp}`: 5-hour / weekly by windowMinutes 300 / 10080 (highest), worst pace = largest deficit, else smallest reserve.
+- `calendar`: see 14.5.
+
+**14.4 History cadence.** `costDays` default 30 (was 7). New `history.refreshMinutes` (default **60**, 5...1440); the v1.4 key `costRefreshSeconds` still wins when present. Measured on Sunny's Mac 2026-12-08: one 30-day `codexbar cost --provider claude` run (two Claude config dirs, read-only sandbox) took 4.7 s and 4.8 s, over the 2 s budget, hence 60. Scans never overlap: `CostMonitor.refresh()` is actor-isolated and returns at once while one runs (timer and manual refresh share it).
+
+**14.5 Calendar tab** (`CalendarTabBuilder`; `NextEventMonitor` reads the current month through the next 7 days on each 30 s check, read-only). `CalendarTab {state: ok|off|noPermission|noUsageString, help, month, today, nextDays}`. `month`: title, weekday initials from the locale's first weekday, weeks of 7 cells (null padding), each day with `isToday` and its events (timed and all-day; all-day ends are exclusive). `today`: that day's events; `nextDays`: the following 7 days that have events. Due reminders are sent before the panel's next-event update (a slow UI callback never delays a reminder). Titles stay in memory and on the local socket, never in files or logs.
+
+**14.6 Stats** (op `stats`, `kairo stats [--json]`). `AppStats {memoryBytes, memoryMeasure: "phys_footprint", cpuSeconds (getrusage user + sys), uptimeSeconds, codexbarRuns, lastUsageScanSeconds, lastCostScanSeconds, liveChildGroups}`.
+
+**14.7 Process hygiene** (`ProcessRunner`). Every child is spawned with `posix_spawn` as the leader of its own process group (`POSIX_SPAWN_SETPGROUP`), with only stdin (/dev/null), stdout and stderr inherited (`POSIX_SPAWN_CLOEXEC_DEFAULT`) and a clean signal state (`SETSIGMASK` empty, `SETSIGDEF`; GCD threads block signals and the mask would otherwise be inherited). On timeout, and after a normal exit that leaves helpers behind, the whole group gets SIGTERM, then SIGKILL after 1 s. Checked live: a logged-out Antigravity run (empty HOME) hung, timed out after 4 s, and left 0 codexbar processes.
+
+**14.8 Single instance.** The app holds an exclusive `flock` on `<data>/kairo.lock` for its lifetime, taken after the migration and before anything else. A second launch that cannot get it asks the running one to `show` and quits. (Probing the socket alone let two near-simultaneous launches both stay up.)
 
 ## 9. Secrets
 No tokens, cookies, or real emails in logs, fixtures, tests, or commits. Fixtures use `personal@example.com` and `work@example.com`.

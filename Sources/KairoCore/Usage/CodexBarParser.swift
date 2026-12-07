@@ -26,6 +26,8 @@ public struct RawAccount: Sendable, Hashable {
     public var ageSeconds: Double? = nil
     /// Validated organization id, kept even when an email is the account id (used for aliasing).
     public var orgId: String? = nil
+    /// v1.8: plan as CodexBar reports it (`loginMethod`, else `planObservation.rawPlan`), e.g. "Pro", "plus". Validated, short.
+    public var plan: String? = nil
 
     /// Accounts without a validated email or organization id: shown, never alerted.
     public var isIdentified: Bool { accountId != Self.unidentified }
@@ -141,6 +143,8 @@ public enum CodexBarParser {
         var account = RawAccount(provider: provider, accountId: accountId, email: email, windows: windows,
                                  billingDetail: billing, updatedAt: (usage["updatedAt"] as? String).flatMap(ISO8601.parse))
         account.orgId = org
+        account.plan = validTitle(usage["loginMethod"]) ?? validTitle(identity?["loginMethod"])
+            ?? validTitle((usage["planObservation"] as? [String: Any])?["rawPlan"])
         return account
     }
 

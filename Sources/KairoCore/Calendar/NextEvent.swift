@@ -161,6 +161,9 @@ public actor NextEventMonitor {
     private var onEvent: (@Sendable (PetEvent) async -> Void)?
     private var onNext: (@Sendable (NextEventSummary?) async -> Void)?
     private var lastNext: NextEventSummary??
+    /// v1.8: the Calendar tab (month grid, today, next 7 days). Titles stay in memory and on the local socket.
+    private var tab: CalendarTab?
+    private var onTab: (@Sendable (CalendarTab) async -> Void)?
 
     public init(paths: PetPaths, source: CalendarSource = EventKitSource(), clock: @escaping @Sendable () -> Date = Date.init) {
         self.paths = paths
@@ -173,6 +176,14 @@ public actor NextEventMonitor {
     public func setOnEvent(_ f: @escaping @Sendable (PetEvent) async -> Void) { onEvent = f }
     /// Fires when the next event changes; nil when calendar is off, access is missing or nothing is in 12 h.
     public func setOnNext(_ f: @escaping @Sendable (NextEventSummary?) async -> Void) { onNext = f }
+    /// v1.8: fires after each check with the Calendar tab model.
+    public func setOnTab(_ f: @escaping @Sendable (CalendarTab) async -> Void) { onTab = f }
+    public func calendarTab() -> CalendarTab? { tab }
+
+    private func publishTab(_ t: CalendarTab) async {
+        tab = t
+        await onTab?(t)
+    }
 
     private func publishNext() async {
         let next = upcoming.first.map { NextEventSummary(title: $0.title, startsAt: $0.start, endsAt: $0.end) }
@@ -185,26 +196,40 @@ public actor NextEventMonitor {
     @discardableResult
     public func check() async -> [PetEvent] {
         let cfg = PetConfig.load(paths: paths, createIfMissing: false).0.calendar
-        guard cfg.enabled else { upcoming = []; await publishNext(); return [] }
+        guard cfg.enabled else {
+            upcoming = []
+            await publishNext()
+            await publishTab(CalendarTabBuilder.build(state: .off, events: [], now: clock()))
+            return []
+        }
         if source.authorization() == .notDetermined, !asked {
             asked = true
             _ = await source.requestAccess()
         }
-        guard source.authorization() == .fullAccess else { upcoming = []; await publishNext(); return [] }
+        guard source.authorization() == .fullAccess else {
+            upcoming = []
+            await publishNext()
+            await publishTab(CalendarTabBuilder.build(state: CalendarTabBuilder.state(enabled: true, authorization: source.authorization()),
+                                                      events: [], now: clock()))
+            return []
+        }
         let now = clock()
         let events = source.events(from: now, to: now.addingTimeInterval(Self.lookahead))
             .filter { !$0.isAllDay && $0.start > now }
             .sorted { ($0.start, $0.id) < ($1.start, $1.id) }
         upcoming = Array(events.prefix(5))
         lastCheck = now
-        await publishNext()
         let (due, fired) = CalendarReminders.due(events: events, minutes: cfg.reminderMinutes, fired: ledger.fired, now: now)
         if fired != ledger.fired {
             ledger.fired = fired
             if let data = try? PetJSON.encoder(pretty: true).encode(ledger) { try? AtomicFile.write(data, to: paths.calendarURL) }
         }
         let out = due.map { CalendarReminders.event($0, now: now) }
+        // Reminders first: they must never wait on the (possibly slow) panel update.
         for e in out { await onEvent?(e) }
+        await publishNext()
+        let r = CalendarTabBuilder.range(now: now, cal: .current)
+        await publishTab(CalendarTabBuilder.build(state: .ok, events: source.events(from: r.from, to: r.to), now: now))
         return out
     }
 

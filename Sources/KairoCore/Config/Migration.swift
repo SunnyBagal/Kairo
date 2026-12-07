@@ -35,7 +35,13 @@ public enum LegacyMigration {
         guard fm.fileExists(atPath: legacy.root.path, isDirectory: &isDir), isDir.boolValue else {
             return .notNeeded("no AgentPet folder")
         }
-        guard legacy.root.standardizedFileURL.path != target.root.standardizedFileURL.path else {
+        // Links: never let the copy write into the AgentPet folder through an alias. The Kairo folder must not be
+        // a link, and neither folder may resolve inside the other.
+        if (try? fm.destinationOfSymbolicLink(atPath: target.root.path)) != nil { return .notNeeded("Kairo folder is a link") }
+        let realLegacy = legacy.root.resolvingSymlinksInPath().standardizedFileURL.path
+        let realTarget = target.root.resolvingSymlinksInPath().standardizedFileURL.path
+        func inside(_ a: String, _ b: String) -> Bool { a == b || a.hasPrefix(b + "/") }
+        guard !inside(realTarget, realLegacy), !inside(realLegacy, realTarget) else {
             return .notNeeded("same folder")
         }
         if fm.fileExists(atPath: target.configURL.path) { return .notNeeded("Kairo config exists") }
@@ -56,6 +62,7 @@ public enum LegacyMigration {
                 created.append(target.root)
             }
             var count = 0
+            var skipped = false
             let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]
             guard let walker = fm.enumerator(at: legacy.root, includingPropertiesForKeys: keys,
                                              options: [], errorHandler: { _, _ in true }) else {
@@ -66,6 +73,20 @@ public enum LegacyMigration {
                     .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
                 guard !rel.isEmpty else { continue }
                 let dst = target.root.appendingPathComponent(rel)
+                // The destination's parent must really be inside the Kairo folder and outside the AgentPet folder
+                // (a link planted in the Kairo folder must not redirect the copy).
+                let parent = dst.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL.path
+                let root = target.root.resolvingSymlinksInPath().standardizedFileURL.path
+                guard inside(parent, root), !inside(parent, realLegacy) else {
+                    return rollback("unsafe link in the Kairo folder at \(rel)")
+                }
+                if (try? fm.destinationOfSymbolicLink(atPath: dst.path)) != nil {
+                    // An existing link in the Kairo folder: never write through it. The migration is then not
+                    // complete, so no marker: a later launch copies the subtree once the link is gone.
+                    walker.skipDescendants()
+                    skipped = true
+                    continue
+                }
                 let v = try src.resourceValues(forKeys: Set(keys))
                 if v.isSymbolicLink == true { continue }  // never follow links out of the folder
                 if v.isDirectory == true {
@@ -86,6 +107,7 @@ public enum LegacyMigration {
                 guard (try? Data(contentsOf: dst)) == data else { return rollback("verify failed for \(rel)") }
                 count += 1
             }
+            if skipped { return .migrated(files: count) }  // incomplete: no marker, retried next launch
             let marker = target.root.appendingPathComponent(markerName)
             try Data(ISO8601.string(now).utf8).write(to: marker, options: .atomic)
             try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: marker.path)

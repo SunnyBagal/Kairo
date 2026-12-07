@@ -131,6 +131,21 @@ import Testing
         #expect(p.socketURL.lastPathComponent == "kairo.sock")
         #expect(PetPaths.legacy.root.lastPathComponent == "AgentPet")
         #expect(PetPaths.legacy.legacySocketURL.lastPathComponent == "pet.sock")
-        #expect(kairoVersion == "0.1.2" || Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") != nil)
+        #expect(kairoVersion == "0.2.0" || Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") != nil)
+    }
+}
+
+@Suite struct InstanceLockTests {
+    @Test func secondAcquireFailsUntilTheFirstIsReleased() throws {
+        let dir = URL(fileURLWithPath: "/tmp/klock-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let paths = PetPaths(root: dir)
+        let first = try #require(InstanceLock.acquire(paths: paths))
+        #expect(InstanceLock.acquire(paths: paths) == nil, "a second launch must not get the lock")
+        first.release()
+        let again = InstanceLock.acquire(paths: paths)
+        #expect(again != nil, "free again after release")
+        again?.release()
     }
 }

@@ -17,8 +17,20 @@ public struct DailyUsage: Codable, Sendable, Hashable {
     /// v1.5: `priced` (every model priced, or a day without usage), `partial` (some models unpriced: `costUSD` is a
     /// lower bound), `unpriced` (tokens but no price; `costUSD` null).
     public var pricing: Pricing = .priced
+    /// v1.8: per-model split of the day from CodexBar's `modelBreakdowns` (name, tokens, cost or nil if unpriced).
+    /// Empty when CodexBar sends none. Used for the panel's "Top model".
+    public var models: [ModelUsage] = []
 
     public enum Pricing: String, Codable, Sendable { case priced, partial, unpriced }
+
+    public struct ModelUsage: Codable, Sendable, Hashable {
+        public var name: String
+        public var totalTokens: Int
+        public var costUSD: Double?
+        public init(name: String, totalTokens: Int, costUSD: Double?) {
+            self.name = name; self.totalTokens = totalTokens; self.costUSD = costUSD
+        }
+    }
 
     public init(provider: String, accountId: String?, date: String, totalTokens: Int = 0, inputTokens: Int = 0,
                 outputTokens: Int = 0, cacheReadTokens: Int = 0, cacheCreationTokens: Int = 0, costUSD: Double? = 0) {
@@ -35,6 +47,7 @@ public struct DailyUsage: Codable, Sendable, Hashable {
 
     enum CodingKeys: String, CodingKey {
         case provider, accountId, date, totalTokens, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, costUSD, pricing
+        case models
     }
 
     public init(from decoder: Decoder) throws {
@@ -49,6 +62,7 @@ public struct DailyUsage: Codable, Sendable, Hashable {
         cacheCreationTokens = try c.decode(Int.self, forKey: .cacheCreationTokens)
         costUSD = try c.decodeIfPresent(Double.self, forKey: .costUSD)
         pricing = try c.decodeIfPresent(Pricing.self, forKey: .pricing) ?? (costUSD == nil && totalTokens > 0 ? .unpriced : .priced)
+        models = (try? c.decodeIfPresent([ModelUsage].self, forKey: .models)) ?? []
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -63,6 +77,24 @@ public struct DailyUsage: Codable, Sendable, Hashable {
         try c.encode(cacheCreationTokens, forKey: .cacheCreationTokens)
         try c.encode(costUSD, forKey: .costUSD)
         try c.encode(pricing, forKey: .pricing)
+        try c.encode(models, forKey: .models)
+    }
+
+    /// Same model name: tokens add up, costs add up (nil only if every part is unpriced).
+    static func mergeModels(_ list: [ModelUsage]) -> [ModelUsage] {
+        var order: [String] = []
+        var by: [String: ModelUsage] = [:]
+        for m in list {
+            if var cur = by[m.name] {
+                cur.totalTokens += m.totalTokens
+                cur.costUSD = (cur.costUSD == nil && m.costUSD == nil) ? nil : (cur.costUSD ?? 0) + (m.costUSD ?? 0)
+                by[m.name] = cur
+            } else {
+                order.append(m.name)
+                by[m.name] = m
+            }
+        }
+        return order.compactMap { by[$0] }
     }
 
     static func + (a: DailyUsage, b: DailyUsage) -> DailyUsage {
@@ -73,6 +105,7 @@ public struct DailyUsage: Codable, Sendable, Hashable {
         r.cacheReadTokens += b.cacheReadTokens
         r.cacheCreationTokens += b.cacheCreationTokens
         r.costUSD = (a.costUSD == nil && b.costUSD == nil) ? nil : (a.costUSD ?? 0) + (b.costUSD ?? 0)
+        r.models = mergeModels(a.models + b.models)
         let aUsed = a.totalTokens > 0, bUsed = b.totalTokens > 0
         if a.pricing == .partial || b.pricing == .partial || (aUsed && bUsed && a.pricing != b.pricing)
             || (aUsed && a.pricing == .unpriced && r.costUSD != nil) || (bUsed && b.pricing == .unpriced && r.costUSD != nil) {
@@ -239,6 +272,11 @@ public enum CostParser {
                                  inputTokens: input, outputTokens: output, cacheReadTokens: read,
                                  cacheCreationTokens: create, costUSD: cost)
             row.pricing = pricing
+            row.models = DailyUsage.mergeModels(models.compactMap { m in
+                guard let name = CodexBarParser.validTitle(m["modelName"]) else { return nil }
+                let t = num(m["totalTokens"]).map { $0 >= 0 && $0 < 1e15 ? Int($0) : 0 } ?? 0
+                return DailyUsage.ModelUsage(name: name, totalTokens: t, costUSD: num(m["cost"]).flatMap { $0 >= 0 && $0 < 1e9 ? $0 : nil })
+            })
             byDate[date] = byDate[date].map { $0 + row } ?? row
         }
         return Parsed(days: byDate.values.sorted { $0.date < $1.date }, error: nil)

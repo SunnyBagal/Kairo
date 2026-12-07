@@ -18,6 +18,8 @@ public actor UsageMonitor {
     public private(set) var configError: String?
     public private(set) var isRefreshing = false
     public private(set) var saveError: String?
+    /// v1.8: wall time of the last refresh (for `kairo stats`).
+    public private(set) var lastScanSeconds: Double?
     private var lastPartialCount = 0
     private let store: StateStore
     private let fetcher: UsageFetcher
@@ -78,10 +80,12 @@ public actor UsageMonitor {
         configError = err
 
         let partial = PartialCollector()
+        let began = Date()
         let results = await fetcher.fetchAll(cfg, now: clock) { [weak self] r in
             guard let self, let soFar = partial.add(r) else { return }
             await self.publishPartial(soFar)
         }
+        lastScanSeconds = Date().timeIntervalSince(began)
         partial.close()
         var out = UsageEngine.run(previous: state, results: results, config: cfg, now: clock(),
                                   expectedAccounts: expected?(cfg) ?? [])

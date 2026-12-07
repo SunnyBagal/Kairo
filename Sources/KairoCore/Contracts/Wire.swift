@@ -7,7 +7,7 @@ public let maxLineBytes = 64 * 1024
 public let maxAckBytes = 1024 * 1024
 
 public struct WireRequest: Codable, Sendable {
-    public enum Op: String, Codable, Sendable { case event, status, usage, ping, cost, pomodoro, calendar, show }
+    public enum Op: String, Codable, Sendable { case event, status, usage, ping, cost, pomodoro, calendar, show, panel, stats }
     public var v: Int
     public var op: Op
     public var event: PetEvent?
@@ -83,11 +83,18 @@ public struct WireAck: Codable, Sendable {
     /// v1.6, ops `pomodoro` and `calendar`.
     public var pomodoro: PomodoroStatus?
     public var calendar: CalendarStatus?
+    /// v1.8: op `panel`.
+    public var panel: PanelModel?
+    /// v1.8: op `stats`.
+    public var stats: AppStats?
 
     public init(ok: Bool, op: WireRequest.Op? = nil, id: String? = nil, duplicate: Bool? = nil,
                 status: PetStatus? = nil, readings: [UsageReading]? = nil, error: String? = nil,
                 cost: [CostSeries]? = nil, costRefreshedAt: Date? = nil,
-                pomodoro: PomodoroStatus? = nil, calendar: CalendarStatus? = nil) {
+                pomodoro: PomodoroStatus? = nil, calendar: CalendarStatus? = nil,
+                panel: PanelModel? = nil, stats: AppStats? = nil) {
+        self.panel = panel
+        self.stats = stats
         self.pomodoro = pomodoro
         self.calendar = calendar
         self.cost = cost
@@ -106,7 +113,7 @@ public struct WireAck: Codable, Sendable {
 }
 
 /// The bundle's CFBundleShortVersionString (set by scripts/make-app from the git tag), else this source version.
-public let kairoVersion: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.2"
+public let kairoVersion: String = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.2.0"
 
 public enum PetJSON {
     public static func encoder(pretty: Bool = false) -> JSONEncoder {

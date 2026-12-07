@@ -20,6 +20,12 @@ public struct UsageReading: Codable, Sendable, Hashable, Identifiable {
     public var slotLabel: String?
     /// v1.5: model group of an `extraRateWindows` entry ("Gemini", "Claude/GPT"); slot is then "extra".
     public var windowGroup: String?
+    /// v1.8: the account's plan as CodexBar reports it ("Pro", "plus", "SuperGrok"); nil when not reported.
+    public var plan: String?
+
+    /// v1.8: window length in minutes, from `windowKind` ("5h" 300, "weekly" 10080, "30d", "5h-gemini" 300).
+    /// nil for billing, error rows and slot-only kinds. Always encoded; ignored on decode.
+    public var windowMinutes: Int? { WindowKind.minutes(windowKind) }
 
     /// v1.5: row title. By duration first: 300 min -> "5-hour", 10080 min -> "Weekly" (CodexBar's "Session" becomes
     /// "5-hour"), with the model group in front when there is one ("Gemini 5-hour"). Any other duration: CodexBar's
@@ -51,7 +57,7 @@ public struct UsageReading: Codable, Sendable, Hashable, Identifiable {
     // Explicit coding so nil optionals are written as null (stable shape for producers and the CLI).
     enum CodingKeys: String, CodingKey {
         case provider, accountId, label, windowKind, usedPercent, resetsAt, fetchedAt, freshness, detail, errorMessage
-        case slot, slotLabel, windowGroup, windowLabel
+        case slot, slotLabel, windowGroup, windowLabel, plan, windowMinutes
     }
 
     public init(from decoder: Decoder) throws {
@@ -69,6 +75,7 @@ public struct UsageReading: Codable, Sendable, Hashable, Identifiable {
         slot = try c.decodeIfPresent(String.self, forKey: .slot)  // windowLabel is derived; ignored on decode
         slotLabel = try c.decodeIfPresent(String.self, forKey: .slotLabel)
         windowGroup = try c.decodeIfPresent(String.self, forKey: .windowGroup)
+        plan = try c.decodeIfPresent(String.self, forKey: .plan)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -87,6 +94,8 @@ public struct UsageReading: Codable, Sendable, Hashable, Identifiable {
         try c.encode(slotLabel, forKey: .slotLabel)
         try c.encode(windowGroup, forKey: .windowGroup)
         try c.encode(windowLabel, forKey: .windowLabel)
+        try c.encode(plan, forKey: .plan)
+        try c.encode(windowMinutes, forKey: .windowMinutes)
     }
 }
 
@@ -104,6 +113,20 @@ public enum WindowKind {
     }
 
     /// For alert messages: 5h -> "5-hour", weekly -> "weekly", 2d -> "2-day", 45m -> "45-minute".
+    /// v1.8: inverse of `from(minutes:)` for the duration part (before any "-group" suffix).
+    /// "5h" 300, "weekly" 10080, "<n>d" n*1440, "<n>h" n*60, "<n>m" n. nil for slots, billing, none.
+    public static func minutes(_ kind: String) -> Int? {
+        let base = String(kind.split(separator: "-").first ?? Substring(kind))
+        if base == "weekly" { return 10080 }
+        guard let unit = base.last, let n = Int(base.dropLast()), n > 0 else { return nil }
+        switch unit {
+        case "d": return n * 1440
+        case "h": return n * 60
+        case "m": return n
+        default: return nil
+        }
+    }
+
     public static func humanName(_ kind: String) -> String {
         if kind == "weekly" { return "weekly" }
         if let n = Int(kind.dropLast()) {

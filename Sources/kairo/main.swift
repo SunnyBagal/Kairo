@@ -26,6 +26,8 @@ usage:
   kairo pomodoro stop
   kairo pomodoro status [--json]
   kairo calendar [--json]               calendar access and the next events (12 h)
+  kairo panel --json                    the tabbed panel's model (v1.8; app must be running)
+  kairo stats [--json]                  memory, CPU, codexbar runs, scan times, live child processes
   kairo --help
 
 anim: idle|alert|roar|celebrate|sleep|wake. If Kairo is not running, notify falls back to a macOS notification.
@@ -251,6 +253,43 @@ case "calendar":
         }
     } else {
         print("Kairo: not running")
+    }
+
+case "panel":
+    // v1.8: the tabbed panel's model, exactly what the app renders. Needs the app (it owns the live data).
+    if let ack = try? PetClient.send(WireRequest(op: .panel), socketPath: sock), ack.ok, let panel = ack.panel {
+        if flags["json"] != nil {
+            printJSON(panel)
+        } else {
+            for p in panel.providers {
+                for a in p.accounts {
+                    let state = a.notSetUp ? "not set up" : (a.updated ?? "no reading")
+                    print("\(a.displayName)\(a.plan.map { " (\($0))" } ?? ""): \(state)")
+                    for w in a.windows where !w.isBilling {
+                        print("  \(w.title): \(w.leftPercent.map { "\(Int($0))% left" } ?? "-")  \(w.resetText ?? "")  \(w.pace?.text ?? "")")
+                    }
+                }
+            }
+        }
+    } else {
+        if flags["json"] != nil { printJSON(NotRunning()) } else { print("Kairo: not running") }
+    }
+
+case "stats":
+    // v1.8: memory, CPU, codexbar runs, last scan times, live child process groups.
+    if let ack = try? PetClient.send(WireRequest(op: .stats), socketPath: sock), ack.ok, let st = ack.stats {
+        if flags["json"] != nil {
+            printJSON(st)
+        } else {
+            func secs(_ v: Double?) -> String { v.map { String(format: "%.2f s", $0) } ?? "-" }
+            print("Kairo: up \(st.uptimeSeconds)s")
+            print("  memory: \(String(format: "%.1f", Double(st.memoryBytes) / 1_048_576)) MB (\(st.memoryMeasure))")
+            print("  cpu: \(String(format: "%.2f", st.cpuSeconds)) s since launch")
+            print("  codexbar runs: \(st.codexbarRuns), live child groups: \(st.liveChildGroups)")
+            print("  last usage scan: \(secs(st.lastUsageScanSeconds)), last cost scan: \(secs(st.lastCostScanSeconds))")
+        }
+    } else {
+        if flags["json"] != nil { printJSON(NotRunning()) } else { print("Kairo: not running") }
     }
 
 case "--help", "-h", "help":

@@ -178,30 +178,29 @@ private final class Wrapped<T> {
             row("cursor", account: "work@example.com", label: "Cursor", kind: "5h", slot: "primary",
                 percent: 50, freshness: .fresh, now: now),
         ]
-        let bridged = try PetUIBridge.convert(readings, to: [PetUsageReading].self)
-        let model = UsagePanelModel()
-        model.update(enabledProviders: ["codex", "antigravity", "grok"])
-        model.update(readings: bridged, threshold: 90, lastRefresh: now)
+        // v0.2: KairoCore's PanelBuilder is the presenter the panel renders.
+        let model = PanelBuilder.build(readings: readings, history: [], enabled: ["codex", "antigravity", "grok"],
+                                       calendar: nil, now: now)
 
-        #expect(model.sections.map(\.provider) == ["codex", "antigravity", "grok"])
+        #expect(model.providers.map(\.provider) == ["codex", "antigravity", "grok"])
 
-        let codex = try #require(model.sections.first { $0.provider == "codex" }?.cards.first)
-        #expect(codex.placeholder == nil)
+        let codex = try #require(model.providers.first { $0.provider == "codex" }?.accounts.first)
+        #expect(!codex.notSetUp && !codex.noData)
         #expect(codex.freshness == .stale)
-        #expect(codex.errorMessage == "stale, open CodexBar")
+        #expect(codex.problem == "stale, open CodexBar")
         #expect(codex.windows.map(\.title) == ["5-hour", "Weekly"])
-        #expect(codex.windows.map(\.reading.freshness) == [.fresh, .stale])
-        #expect(codex.windows.map(\.reading.usedPercent) == [17, 96])
+        #expect(codex.windows.map(\.freshness) == [.fresh, .stale])
+        #expect(codex.windows.map(\.usedPercent) == [17, 96])
 
-        let anti = try #require(model.sections.first { $0.provider == "antigravity" }?.cards.first)
-        #expect(anti.placeholder == nil)
+        let anti = try #require(model.providers.first { $0.provider == "antigravity" }?.accounts.first)
+        #expect(!anti.notSetUp && !anti.noData)
         #expect(anti.freshness == .stale)
         // Exactly the data's order (5-hour rows were sent first, then weekly). No sorting in the check,
         // so a presenter that reorders same-duration windows (e.g. by percent) fails here.
         #expect(anti.windows.map(\.title) == ["Gemini 5-hour", "Claude/GPT 5-hour", "Gemini Weekly", "Claude/GPT Weekly"])
-        #expect(anti.windows.map(\.reading.usedPercent) == [10, 20, 40, nil])
-        #expect(anti.windows.map(\.reading.freshness) == [.fresh, .fresh, .stale, .error])
-        let antiByTitle = Dictionary(uniqueKeysWithValues: anti.windows.map { ($0.title, $0.reading) })
+        #expect(anti.windows.map(\.usedPercent) == [10, 20, 40, nil])
+        #expect(anti.windows.map(\.freshness) == [.fresh, .fresh, .stale, .error])
+        let antiByTitle = Dictionary(uniqueKeysWithValues: anti.windows.map { ($0.title, $0) })
         #expect(antiByTitle["Gemini 5-hour"]?.freshness == .fresh)
         #expect(antiByTitle["Gemini 5-hour"]?.usedPercent == 10)
         #expect(antiByTitle["Claude/GPT 5-hour"]?.usedPercent == 20)
@@ -211,13 +210,13 @@ private final class Wrapped<T> {
         #expect(antiByTitle["Claude/GPT Weekly"]?.usedPercent == nil)
         #expect(antiByTitle["Claude/GPT Weekly"]?.errorMessage == "timed out after 20s")
 
-        let grok = try #require(model.sections.first { $0.provider == "grok" }?.cards.first)
-        #expect(grok.placeholder == nil)
+        let grok = try #require(model.providers.first { $0.provider == "grok" }?.accounts.first)
+        #expect(!grok.notSetUp)
         #expect(grok.freshness == .error)
-        #expect(grok.errorMessage == "timed out after 20s")
+        #expect(grok.problem == "timed out after 20s")
         #expect(grok.windows.map(\.title) == ["5-hour"])
-        #expect(grok.windows.map(\.reading.freshness) == [.error])
-        #expect(grok.windows.first?.reading.usedPercent == nil)
+        #expect(grok.windows.map(\.freshness) == [.error])
+        #expect(grok.windows.first?.usedPercent == nil)
     }
 
     private func row(_ provider: String, account: String, label: String, kind: String, slot: String,

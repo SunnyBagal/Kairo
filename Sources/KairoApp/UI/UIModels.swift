@@ -67,112 +67,6 @@ struct PetUIEvent: Decodable, Sendable, Equatable {
     var ttl: TimeInterval { TimeInterval(min(max(ttlSeconds ?? 300, 1), 86_400)) }
 }
 
-enum PetUIFreshness: String, Codable, Sendable {
-    case fresh, stale, error
-}
-
-/// CONTRACTS section 3, UsageReading (one account x one rate window).
-struct PetUsageReading: Decodable, Sendable, Equatable {
-    var provider: String
-    var accountId: String
-    var label: String
-    var windowKind: String
-    var usedPercent: Double?
-    var resetsAt: Date?
-    var fetchedAt: Date?
-    var freshness: PetUIFreshness
-    /// v1.1: optional panel text, e.g. billing "USD 42.50 of 50.00 used". v1.4: "notSetUp" marker.
-    var detail: String?
-    var errorMessage: String?
-    /// v1.4: CodexBar slot (primary / secondary / tertiary), its own name for it, and the derived title.
-    var slot: String?
-    var slotLabel: String?
-    var windowLabel: String?
-
-    /// v1.4 not-set-up row (expected Claude account CodexBar does not report yet).
-    var isNotSetUp: Bool { detail == "notSetUp" }
-
-    /// v1.1 billing row: no percent, shown with its detail text, never alerts.
-    var isBilling: Bool { windowKind == "billing" }
-
-    init(provider: String, accountId: String, label: String, windowKind: String,
-         usedPercent: Double?, resetsAt: Date?, fetchedAt: Date?,
-         freshness: PetUIFreshness, detail: String? = nil, errorMessage: String? = nil) {
-        self.provider = provider; self.accountId = accountId; self.label = label
-        self.windowKind = windowKind; self.usedPercent = usedPercent; self.resetsAt = resetsAt
-        self.fetchedAt = fetchedAt; self.freshness = freshness; self.detail = detail; self.errorMessage = errorMessage
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case provider, accountId, label, windowKind, usedPercent, resetsAt, fetchedAt, freshness, detail, errorMessage
-        case slot, slotLabel, windowLabel
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        provider = try c.decode(String.self, forKey: .provider)
-        accountId = try c.decodeIfPresent(String.self, forKey: .accountId) ?? "unknown"
-        label = try c.decodeIfPresent(String.self, forKey: .label) ?? provider.capitalized
-        windowKind = try c.decodeIfPresent(String.self, forKey: .windowKind) ?? "none"
-        usedPercent = try c.decodeIfPresent(Double.self, forKey: .usedPercent)
-        resetsAt = try c.decodeIfPresent(Date.self, forKey: .resetsAt)
-        fetchedAt = try c.decodeIfPresent(Date.self, forKey: .fetchedAt)
-        freshness = (try? c.decodeIfPresent(PetUIFreshness.self, forKey: .freshness)) ?? .error
-        detail = try c.decodeIfPresent(String.self, forKey: .detail)
-        slot = try? c.decodeIfPresent(String.self, forKey: .slot)
-        slotLabel = try? c.decodeIfPresent(String.self, forKey: .slotLabel)
-        windowLabel = try? c.decodeIfPresent(String.self, forKey: .windowLabel)
-        errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
-    }
-}
-
-/// One panel row = one account (provider + accountId), built from that account's readings.
-struct UsageAccountRow: Identifiable, Equatable {
-    var id: String
-    var provider: String
-    var label: String
-    /// The window with the highest usedPercent (else the billing row). Drives the %, bar and countdown.
-    var primary: PetUsageReading
-    var windows: [PetUsageReading]
-    /// Oldest fetchedAt of the account's readings, for "as of HH:mm".
-    var asOf: Date?
-    /// Worst freshness across the account's windows.
-    var freshness: PetUIFreshness
-    var errorMessage: String?
-
-    /// Groups readings per account, Claude accounts first, then the others by label.
-    static func rows(from readings: [PetUsageReading]) -> [UsageAccountRow] {
-        var order: [String] = []
-        var groups: [String: [PetUsageReading]] = [:]
-        for r in readings {
-            let key = "\(r.provider)|\(r.accountId)"
-            if groups[key] == nil { order.append(key) }
-            groups[key, default: []].append(r)
-        }
-        let rows = order.compactMap { key -> UsageAccountRow? in
-            guard let rs = groups[key], let first = rs.first else { return nil }
-            let primary = rs.filter { $0.usedPercent != nil }.max { $0.usedPercent! < $1.usedPercent! }
-                ?? rs.first { $0.isBilling && $0.freshness != .error } ?? first
-            let hasValue = rs.contains { $0.usedPercent != nil || ($0.isBilling && $0.detail != nil) }
-            let freshness: PetUIFreshness =
-                rs.contains { $0.freshness == .error } && !hasValue ? .error
-                : rs.contains { $0.freshness != .fresh } ? .stale : .fresh
-            return UsageAccountRow(
-                id: key, provider: first.provider, label: first.label, primary: primary,
-                // Arrival order (the data layer's order). The panel orders windows itself (UsageLayout);
-                // a sort by percent here scrambled same-duration windows such as Antigravity's groups.
-                windows: rs,
-                asOf: rs.compactMap(\.fetchedAt).min(), freshness: freshness,
-                errorMessage: rs.compactMap(\.errorMessage).first)
-        }
-        return rows.sorted { a, b in
-            let ac = a.provider == "claude", bc = b.provider == "claude"
-            if ac != bc { return ac }
-            return a.label.localizedStandardCompare(b.label) == .orderedAscending
-        }
-    }
-}
-
 /// Converts PetCore values to UI models through the contract JSON, so the UI never depends
 /// on PetCore's Swift type names. Works for any Encodable that follows CONTRACTS.md.
 enum PetUIBridge {
@@ -203,12 +97,7 @@ enum PetUIBridge {
         return frac.date(from: s)
     }
 
-    /// `pet usage --json` output or a bare array of readings.
-    static func readings(fromJSON data: Data) throws -> [PetUsageReading] {
-        struct Wrapped: Decodable { var readings: [PetUsageReading] }
-        if let w = try? decoder.decode(Wrapped.self, from: data) { return w.readings }
-        return try decoder.decode([PetUsageReading].self, from: data)
-    }
+
 }
 
 /// Phase 2: short display label for a PetEvent's `source` (and `type`), shown on bubbles and in Recent.
@@ -238,82 +127,6 @@ struct RecentEvent: Identifiable, Equatable {
     let sourceLabel: String
     let title: String
     let priority: PetUIPriority
-}
-
-// MARK: - Daily history (CONTRACTS v1.4 section 3b, from `codexbar cost`)
-
-enum PetCostState: String, Sendable {
-    case ok, noHistory, error
-}
-
-/// How a history series maps to accounts. Unknown values decode as `combined`, the safe reading:
-/// a combined series is never drawn as if it belonged to one account.
-enum PetCostAttribution: String, Sendable {
-    case account, combined, unattributed
-}
-
-struct PetDailyUsage: Decodable, Sendable, Equatable {
-    /// YYYY-MM-DD, local day as CodexBar reports it.
-    var date: String
-    var totalTokens: Int
-    var costUSD: Double?
-
-    init(date: String, totalTokens: Int, costUSD: Double?) {
-        self.date = date; self.totalTokens = totalTokens; self.costUSD = costUSD
-    }
-
-    private enum CodingKeys: String, CodingKey { case date, totalTokens, costUSD }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        date = try c.decode(String.self, forKey: .date)
-        totalTokens = (try? c.decodeIfPresent(Int.self, forKey: .totalTokens)) ?? 0
-        costUSD = try? c.decodeIfPresent(Double.self, forKey: .costUSD)
-    }
-}
-
-struct PetCostSeries: Decodable, Sendable, Equatable, Identifiable {
-    var provider: String
-    var accountId: String?
-    var label: String
-    var state: PetCostState
-    var attribution: PetCostAttribution
-    var days: [PetDailyUsage]
-    var fetchedAt: Date?
-    var errorMessage: String?
-    var sources: [String]
-
-    var id: String { "\(provider)|\(accountId ?? attribution.rawValue)|\(sources.joined(separator: ","))" }
-
-    /// Combined and unattributed series never belong to one account card.
-    var isPerAccount: Bool { attribution == .account && accountId != nil }
-
-    init(provider: String, accountId: String? = nil, label: String, state: PetCostState = .ok,
-         attribution: PetCostAttribution = .combined, days: [PetDailyUsage] = [], fetchedAt: Date? = nil,
-         errorMessage: String? = nil, sources: [String] = []) {
-        self.provider = provider; self.accountId = accountId; self.label = label; self.state = state
-        self.attribution = attribution; self.days = days; self.fetchedAt = fetchedAt
-        self.errorMessage = errorMessage; self.sources = sources
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case provider, accountId, label, state, attribution, days, fetchedAt, errorMessage, sources
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        provider = try c.decode(String.self, forKey: .provider)
-        accountId = try c.decodeIfPresent(String.self, forKey: .accountId)
-        label = try c.decodeIfPresent(String.self, forKey: .label) ?? provider.capitalized
-        let rawState = (try? c.decodeIfPresent(String.self, forKey: .state)) ?? nil
-        state = rawState.flatMap(PetCostState.init(rawValue:)) ?? .error
-        let rawAttr = (try? c.decodeIfPresent(String.self, forKey: .attribution)) ?? nil
-        attribution = rawAttr.flatMap(PetCostAttribution.init(rawValue:)) ?? .combined
-        days = (try? c.decodeIfPresent([PetDailyUsage].self, forKey: .days)) ?? []
-        fetchedAt = try? c.decodeIfPresent(Date.self, forKey: .fetchedAt)
-        errorMessage = try? c.decodeIfPresent(String.self, forKey: .errorMessage)
-        sources = (try? c.decodeIfPresent([String].self, forKey: .sources)) ?? []
-    }
 }
 
 // MARK: - Phase 3: pomodoro and next calendar event (shapes proposed in HANDOFF, decoded leniently)

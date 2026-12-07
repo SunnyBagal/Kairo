@@ -50,6 +50,17 @@ import Testing
         if let sleeper { #expect(kill(sleeper, 0) == 0) }
         #expect(!FileManager.default.fileExists(atPath: finished.path))
         #expect(firedAlertCount(at: stateURL) == 1)
+
+        // The status handler gets the sprite status from MainActor. A ledger write alone only proves
+        // the background monitor ran while cost was scanning.
+        let socketPath = workspace.url.appendingPathComponent("kairo.sock").path
+        let status = try PetClient.send(WireRequest(op: .status), socketPath: socketPath, connectTimeout: 0.3, total: 1)
+        #expect(status.ok)
+        #expect(status.status?.sprites != nil)
+        let panel = try PetClient.send(WireRequest(op: .panel), socketPath: socketPath, connectTimeout: 0.3, total: 1)
+        #expect(panel.ok)
+        #expect(panel.panel?.overview.first(where: { $0.tab == "codex" })?.fiveHourPercent == 94)
+        #expect(!FileManager.default.fileExists(atPath: finished.path))
     }
 
     private func makeFake(in workspace: AppTestHome) throws -> URL {
@@ -89,7 +100,7 @@ import Testing
             ],
         ]]
         try JSONSerialization.data(withJSONObject: usage).write(to: workspace.url.appendingPathComponent("codex.json"))
-        let config = #"{"threshold":90,"providers":[{"id":"codex","allAccounts":false}],"costTimeoutSeconds":45,"fetchTimeoutSeconds":8,"refreshSeconds":300}"#
+        let config = #"{"threshold":90,"providers":[{"id":"codex","allAccounts":false}],"costTimeoutSeconds":45,"fetchTimeoutSeconds":8,"refreshSeconds":300,"calendar":{"enabled":false}}"#
         try config.write(to: workspace.url.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
         return fake
     }

@@ -3,7 +3,7 @@
 //   let pet = PetController()
 //   pet.start()
 //   pet.show(event: uiEvent)                    // or pet.show(coreEvent: petCoreEvent)
-//   pet.updateUsage(readings, threshold: 90, lastRefresh: date)   // or updateUsage(coreReadings:)
+//   pet.updateUsage(readings, threshold: 90, lastRefresh: date)   // KairoCore [UsageReading]
 //   pet.onRefreshRequested = { monitor.refreshNow() }             // optional, shows a refresh button
 //
 // Everything here runs on the main actor. show(event:) is cheap and bounded, so a burst of events
@@ -85,6 +85,9 @@ final class PetController {
 
         bubbles.onChange = { [weak self] in self?.layoutBubbles() }
         panelModel.onLayoutChange = { [weak self] in self?.refitPanelSoon() }
+        panelModel.onQuit = { [weak self] in self?.onQuit() }
+        panelModel.onSettings = { [weak self] in self?.openSettings() }
+        panelModel.onSnapshot = { [weak self] in self?.panelWindow.copySnapshot() }
 
         idle.onSleep = { [weak self] in
             self?.animator.sleepAndHold()
@@ -166,7 +169,7 @@ final class PetController {
 
     // MARK: Usage
 
-    func updateUsage(_ readings: [PetUsageReading], threshold: Double, lastRefresh: Date?) {
+    func updateUsage(_ readings: [UsageReading], threshold: Double, lastRefresh: Date?) {
         panelModel.update(readings: readings, threshold: threshold, lastRefresh: lastRefresh)
         if panelWindow.isVisible { refitPanelSoon() }
     }
@@ -340,22 +343,29 @@ final class PetController {
 
     /// 7-day per-day history for the panel charts. Combined / per-account placement is decided by
     /// UsageLayout from each series' `attribution`; the caller just passes everything it has.
-    func updateHistory(_ series: [PetCostSeries]) {
+    /// 30-day history for the panel (CONTRACTS v1.8). Placement (per account, combined, unattributed) is
+    /// decided by KairoCore's PanelBuilder from each series' attribution.
+    func updateHistory(_ series: [CostSeries]) {
         panelModel.update(history: series)
         if panelWindow.isVisible { refitPanelSoon() }
     }
 
-    /// Bridge for PetCore's [CostSeries] (any Encodable array matching CONTRACTS section 3b).
-    func updateHistory<S: Encodable>(coreSeries: [S]) {
-        do {
-            updateHistory(try PetUIBridge.convert(coreSeries, to: [PetCostSeries].self))
-        } catch {
-            NSLog("Kairo UI: history does not match CONTRACTS CostSeries: %@", String(describing: error))
-        }
+    /// Name AppDelegate uses.
+    func updateCost(_ series: [CostSeries]) { updateHistory(series) }
+
+    /// v1.8 Calendar tab (month grid, today, next 7 days).
+    func updateCalendarTab(_ tab: CalendarTab) {
+        guard panelModel.calendarTab != tab else { return }
+        panelModel.calendarTab = tab
+        if panelWindow.isVisible && panelModel.selectedTab == "calendar" { refitPanelSoon() }
     }
 
-    /// Same as updateHistory(coreSeries:). Name Artu 1's AppDelegate comment expects.
-    func updateCost<S: Encodable>(_ coreSeries: [S]) { updateHistory(coreSeries: coreSeries) }
+    /// Footer "Settings" (⌘,): opens config.json in the default editor (created with defaults if missing).
+    func openSettings() {
+        let paths = PetPaths.default()
+        _ = PetConfig.load(paths: paths)
+        NSWorkspace.shared.open(paths.configURL)
+    }
 
     private var refitPending = false
     /// Coalesced: a burst of events while the panel is open causes one re-measure.
@@ -372,13 +382,9 @@ final class PetController {
     }
 
     /// Bridge for PetCore's [UsageReading] (any Encodable array that matches CONTRACTS section 3).
-    func updateUsage<R: Encodable>(coreReadings: [R], threshold: Double, lastRefresh: Date?) {
-        do {
-            updateUsage(try PetUIBridge.convert(coreReadings, to: [PetUsageReading].self),
-                        threshold: threshold, lastRefresh: lastRefresh)
-        } catch {
-            NSLog("Kairo UI: readings do not match CONTRACTS UsageReading: %@", String(describing: error))
-        }
+    /// Name AppDelegate uses.
+    func updateUsage(coreReadings: [UsageReading], threshold: Double, lastRefresh: Date?) {
+        updateUsage(coreReadings, threshold: threshold, lastRefresh: lastRefresh)
     }
 
     // MARK: Panel / menu

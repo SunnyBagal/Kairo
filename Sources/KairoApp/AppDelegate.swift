@@ -16,6 +16,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var calendar: NextEventMonitor!
     private var server: PetServer?
     private var ui: PetController!
+    /// Held for the app's lifetime (single instance).
+    private var instanceLock: InstanceLock?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)  // no Dock icon (LSUIElement behaviour without a bundle)
@@ -23,12 +25,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let migration = LegacyMigration.runAtLaunch()
         if case .notNeeded = migration {} else { NSLog("Kairo: AgentPet data migration: %@", String(describing: migration)) }
         try? paths.ensureDirectory()
-        // Single instance (v1.7): if a pet already answers on the socket, ask it to show itself and quit quietly.
-        if (try? PetClient.send(WireRequest(op: .show), socketPath: paths.socketURL.path))?.ok == true {
+        // Single instance (v1.8): an exclusive lock on <data>/kairo.lock decides who owns the socket. A second launch
+        // asks the running one to show the pet and opens its panel, then quits quietly.
+        guard let lock = InstanceLock.acquire(paths: paths) else {
+            for _ in 0..<10 {  // the owner may still be starting its socket
+                if (try? PetClient.send(WireRequest(op: .show), socketPath: paths.socketURL.path))?.ok == true { break }
+                Thread.sleep(forTimeInterval: 0.2)
+            }
             NSLog("Kairo: already running; asked it to show the pet")
             NSApp.terminate(nil)
             return
         }
+        instanceLock = lock
 
         ui = PetController()
         let (config, _) = PetConfig.load(paths: paths)
@@ -103,6 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     if let next { ui.updateNextEvent(core: next) } else { ui.updateNextEvent(core: nil as NextEventSummary?) }
                 }
             }
+            await calendar.setOnTab { tab in await MainActor.run { ui.updateCalendarTab(tab) } }
             await calendar.start()
         }
         ui.onPomodoroStop = { Task { _ = await pomodoro.stop() } }
@@ -172,6 +181,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return WireAck(ok: true, op: .pomodoro, pomodoro: st)
             case .calendar:
                 return WireAck(ok: true, op: .calendar, calendar: await calendar.status())
+            case .panel:
+                // v1.8: the same model the panel renders (titles of calendar events included; local socket only).
+                let cfg = PetConfig.load(paths: paths, createIfMissing: false).0
+                let model = PanelBuilder.build(readings: await monitor.readings, history: await costMonitor.series,
+                                               enabled: cfg.enabledProviders.map(\.id), calendar: await calendar.calendarTab(),
+                                               now: Date())
+                return WireAck(ok: true, op: .panel, panel: model)
+            case .stats:
+                return WireAck(ok: true, op: .stats,
+                               stats: AppStats.collect(startedAt: startedAt, lastUsageScan: await monitor.lastScanSeconds,
+                                                       lastCostScan: await costMonitor.lastScanSeconds))
             case .cost:
                 return WireAck(ok: true, op: .cost, cost: await costMonitor.series,
                                costRefreshedAt: await costMonitor.lastRefresh)

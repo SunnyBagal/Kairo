@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct RunResult: Sendable {
@@ -21,6 +22,10 @@ extension CommandRunner {
 /// Runs a process with one hard deadline measured from before launch. At the deadline the call returns
 /// (timedOut) even if the parent already exited and a descendant still holds the pipes; the parent is
 /// terminated, then killed.
+/// v1.8: runs each command as the leader of its own process group (posix_spawn + POSIX_SPAWN_SETPGROUP), so a
+/// timeout, or a normal exit that leaves helpers behind, can signal the whole group: SIGTERM, then SIGKILL after 1 s.
+/// Only stdin (/dev/null), stdout and stderr are inherited (POSIX_SPAWN_CLOEXEC_DEFAULT). Every run is counted in
+/// `ProcessTracker` for `kairo stats`.
 public struct ProcessRunner: CommandRunner {
     public init() {}
 
@@ -28,46 +33,117 @@ public struct ProcessRunner: CommandRunner {
         await withCheckedContinuation { (cont: CheckedContinuation<RunResult, Never>) in
             let once = Once(cont)
             let deadline = DispatchTime.now() + timeout
-            let p = Process()
-            p.executableURL = URL(fileURLWithPath: executable)
-            p.arguments = arguments
-            if let environment { p.environment = environment }
-            p.standardInput = FileHandle.nullDevice
             let out = Pipe(), err = Pipe()
-            p.standardOutput = out
-            p.standardError = err
-            let collector = PipeCollector()
-            collector.prepare()  // enter the group before launch so a fast exit still waits for output
 
-            p.terminationHandler = { proc in
-                // Pipes close when the process (and children holding them) exit.
+            var attr: posix_spawnattr_t? = nil
+            posix_spawnattr_init(&attr)
+            // Own process group; only the three standard descriptors inherited; and a clean signal state: GCD worker
+            // threads block most signals, and posix_spawn would copy that mask, leaving SIGTERM blocked in the child.
+            posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_CLOEXEC_DEFAULT
+                                                  | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF))
+            posix_spawnattr_setpgroup(&attr, 0)
+            var noSignals = sigset_t()
+            sigemptyset(&noSignals)
+            posix_spawnattr_setsigmask(&attr, &noSignals)
+            var allSignals = sigset_t()
+            sigfillset(&allSignals)
+            posix_spawnattr_setsigdefault(&attr, &allSignals)
+            var actions: posix_spawn_file_actions_t? = nil
+            posix_spawn_file_actions_init(&actions)
+            posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+            posix_spawn_file_actions_adddup2(&actions, out.fileHandleForWriting.fileDescriptor, 1)
+            posix_spawn_file_actions_adddup2(&actions, err.fileHandleForWriting.fileDescriptor, 2)
+            defer {
+                posix_spawnattr_destroy(&attr)
+                posix_spawn_file_actions_destroy(&actions)
+            }
+
+            let argv: [UnsafeMutablePointer<CChar>?] = ([executable] + arguments).map { strdup($0) } + [nil]
+            let envList = environment.map { $0.map { "\($0.key)=\($0.value)" } }
+                ?? ProcessInfo.processInfo.environment.map { "\($0.key)=\($0.value)" }
+            let envp: [UnsafeMutablePointer<CChar>?] = envList.map { strdup($0) } + [nil]
+            defer {
+                argv.forEach { free($0) }
+                envp.forEach { free($0) }
+            }
+
+            var pid: pid_t = 0
+            let rc = posix_spawn(&pid, executable, &actions, &attr, argv, envp)
+            // The child has its copies; the parent must close the write ends or the readers never see EOF.
+            try? out.fileHandleForWriting.close()
+            try? err.fileHandleForWriting.close()
+            guard rc == 0 else {
+                once.resume(RunResult(exitCode: -1, stdout: Data(), stderr: Data(), timedOut: false,
+                                      launchError: "cannot run \(executable): \(String(cString: strerror(rc)))"))
+                return
+            }
+            let leader = pid  // immutable copy for the closures below
+            ProcessTracker.shared.started(pgid: leader)
+
+            let collector = PipeCollector()
+            collector.prepare()
+            collector.start(out: out.fileHandleForReading, err: err.fileHandleForReading)
+
+            // Reaper: waits for the leader, then clears out anything left in its group.
+            DispatchQueue.global(qos: .utility).async {
+                var status: Int32 = 0
+                while waitpid(leader, &status, 0) == -1 && errno == EINTR {}
+                ProcessGroup.terminate(leader)
                 collector.waitForBoth(until: deadline)
+                ProcessTracker.shared.finished(pgid: leader)
+                let code: Int32 = (status & 0x7f) == 0 ? (status >> 8) & 0xff : 128 + (status & 0x7f)
                 if DispatchTime.now() >= deadline {
                     once.resume(RunResult(exitCode: -1, stdout: Data(), stderr: Data(), timedOut: true))
                 } else {
-                    once.resume(RunResult(exitCode: proc.terminationStatus, stdout: collector.out, stderr: collector.err, timedOut: false))
+                    once.resume(RunResult(exitCode: code, stdout: collector.out, stderr: collector.err, timedOut: false))
                 }
             }
-            do {
-                try p.run()
-            } catch {
-                collector.abandon()
-                once.resume(RunResult(exitCode: -1, stdout: Data(), stderr: Data(), timedOut: false,
-                                      launchError: "cannot run \(executable): \(error.localizedDescription)"))
-                return
-            }
-            collector.start(out: out.fileHandleForReading, err: err.fileHandleForReading)
 
             DispatchQueue.global().asyncAfter(deadline: deadline) {
-                // Claim the timeout outcome first, then signal, so the termination handler cannot win the race.
+                // Claim the timeout outcome first, then signal the whole group.
                 once.resume(RunResult(exitCode: -1, stdout: Data(), stderr: Data(), timedOut: true))
-                if p.isRunning {
-                    p.terminate()
-                    let pid = p.processIdentifier
-                    DispatchQueue.global().asyncAfter(deadline: .now() + 1) { if p.isRunning { kill(pid, SIGKILL) } }
-                }
+                ProcessGroup.terminate(leader)
             }
         }
+    }
+}
+
+/// Signals a process group: SIGTERM now, SIGKILL after `grace` if anything in it is still alive.
+public enum ProcessGroup {
+    public static func terminate(_ pgid: pid_t, grace: TimeInterval = 1) {
+        guard pgid > 1 else { return }
+        guard kill(-pgid, SIGTERM) == 0 else { return }  // ESRCH: the group is already empty
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + grace) {
+            if kill(-pgid, 0) == 0 { kill(-pgid, SIGKILL) }
+        }
+    }
+
+    /// true while any process of the group exists.
+    public static func isAlive(_ pgid: pid_t) -> Bool { pgid > 1 && kill(-pgid, 0) == 0 }
+}
+
+/// Counters for `kairo stats` (CONTRACTS v1.8 section 14.6).
+public final class ProcessTracker: @unchecked Sendable {
+    public static let shared = ProcessTracker()
+    private let lock = NSLock()
+    private var runs = 0
+    private var live: Set<pid_t> = []
+
+    public func started(pgid: pid_t) { lock.lock(); runs += 1; live.insert(pgid); lock.unlock() }
+    /// The leader was reaped. The group stays tracked until no process of it is left (see `liveGroups`).
+    public func finished(pgid: pid_t) {
+        lock.lock(); defer { lock.unlock() }
+        if !ProcessGroup.isAlive(pgid) { live.remove(pgid) }
+    }
+
+    /// codexbar (and other) runs started since launch.
+    public var totalRuns: Int { lock.lock(); defer { lock.unlock() }; return runs }
+
+    /// Process groups started by this app that still have a live process.
+    public var liveGroups: Int {
+        lock.lock(); defer { lock.unlock() }
+        live = live.filter(ProcessGroup.isAlive)
+        return live.count
     }
 }
 

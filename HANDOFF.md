@@ -1224,3 +1224,125 @@ Exercised on macOS by hand: nothing clicked. Calendar and Launch at Login were n
 ### Not done
 - No push: see the push rule; the history scan comes first.
 - The repo folder is not renamed, as the spec says.
+
+## Codex v0.1.1 review
+
+- **Installer escapes its allowed destinations through symlinked parents.** At tag v0.1.1, `scripts/install-app:34–38,47–53` compares literal paths. A scratch `Applications` link let the installer remove and replace an app outside the home. A scratch `.local/bin` link let it add a CLI entry outside the home. Reject redirected parent directories before quit or filesystem operations.
+- **A failed upgrade removes the working bundle.** At tag v0.1.1, `scripts/install-app:34–38` removes the installed app before copy or signature verification. Injected copy failure left no bundle and injected signature failure left the unverified candidate in place. Verify a staged sibling bundle and put it in place only after verification, retaining the previous build on error.
+- **Two direct launches can both stay open.** At tag v0.1.1, `Sources/PetCore/Transport/Socket.swift:141–161` probes and binds without exclusive ownership. When bind returns address-in-use, `Sources/PetApp/AppDelegate.swift:187–196` logs the error and keeps the second UI running. Both processes stayed alive in 9 of 12 simultaneous launches of the signed scratch bundle. Acquire an exclusive lock before initializing the UI and have losing launches signal the owner and exit.
+- **Visual acceptance gaps at this tag.** `Sources/PetApp/UI/PetWindow.swift:184–204` moves immediately while dragging and saves the position on release. `Sources/PetApp/UI/PetController.swift:100` toggles the panel on click without roar, flame or opening the status menu. The window joins Spaces and can appear as a fullscreen auxiliary window at `PetWindow.swift:24`, and the alert handler at `PetController.swift:126` has no fullscreen fly-in or fly-out policy. `Sources/PetApp/UI/MenuBar.swift:73–82` sets a fixed glyph. The requested icon would show the selected agent with 5-hour usage on the outer ring and weekly usage on the inner ring. The Rayquaza pixel atlas has left and right movement rows, with eight populated frames in each in the local atlas. [Rayquaza atlas manifest](https://raw.githubusercontent.com/dnnyngyen/codex-pokepets/main/pets/rayquaza/pet.json) · [Atlas row mapping](https://github.com/dnnyngyen/codex-pokepets/blob/main/AGENTS.md#the-codex-pet-contract)
+- **Passed with simulated data.** Clean install and repeat upgrade used no privileged command and kept unrelated app, CLI and data sentinels. A preexisting regular `pet` file was preserved. Set `INSTALL_REVIEW_VERSIONS=v0.1.1` and run `/usr/bin/python3 -B Tests/InstallReview/test_install.py` to reproduce the installer tests.
+- **Automated on macOS.** The tagged and signed app answered its bundled `pet status --json` and reported sprite status after its scratch checkout moved. A second launch after the first was ready handed off and exited zero. The Info.plist has `LSMultipleInstancesProhibited`. Source review confirmed the installer never registers Launch at Login and the only app registration call is behind the explicit menu toggle at `Sources/PetApp/AppDelegate.swift:231–249`.
+- **Verified against real accounts.** No checks in this lane.
+- **Exercised on macOS by hand.** No visual interactions or login registration were exercised by hand.
+
+## Codex v0.2 review
+
+### v0.1.2 rename at the release tag
+
+- **Installer paths and failed upgrades.** The v0.1.1 failures also reproduce at v0.1.2. `scripts/install-app:43–47,55–74` follows linked parent directories and deletes the old Kairo bundle before verifying the replacement. A redirected `Applications` parent can also remove an AgentPet bundle outside the intended home. Use physical parent guards before quitting or writing, and stage and verify before replacing the current bundle. Clean repeated upgrades preserved unrelated app, command and legacy state sentinels and never invoked the test's sudo stub.
+- **Migration wrote into the old folder through destination aliases at the tag.** `Sources/KairoCore/Config/Migration.swift:38,68–90` compared literal roots and followed linked destination paths. A linked Kairo root put the marker into AgentPet, and a linked Kairo logs directory put a copied log into AgentPet. The ordinary-copy tests passed with the original files and socket unchanged. The v0.2 changes refuse both redirects in the migration routine.
+- **Both command names work.** Both bundled commands, `kairo status --json` and `pet status --json`, reported the same isolated app PID after its checkout moved. The install test confirmed both paths link to the bundled executable and preserve existing regular CLI files.
+- **Single-instance race persists at the rename tag.** Six of 12 simultaneous direct launches kept two processes alive. A launch after the first instance was ready handed off and exited zero. See the v0.1.1 review for the socket ownership race. The bundled-runtime reproduction is `/usr/bin/python3 -B Tests/InstallReview/check_bundle_runtime.py /path/to/Kairo.app`.
+
+### v0.2 working diff
+
+- **Migration retry is blocked by a premature completion marker.** The redirect guards pass both regressions. The branch that skips a linked destination at `Sources/KairoCore/Config/Migration.swift:81–84` still writes the success marker at lines 106–109 after omitting that entire legacy subtree. The regression removes the blocking link and tries again, but the marker suppresses the retry and the old log never copies. Return failure without a marker when a destination link prevents copying a legacy directory. The test keeps the legacy and external folders safe.
+- **A completed command still has a live timeout callback.** At `Sources/KairoCore/Usage/CodexBarRunner.swift:77–96,103–108`, the deadline callback signals the numerical PGID even when the reaper won and returned a normal result. The delayed SIGKILL also rechecks only the number. A recycled PGID could be that of an unrelated process group. Coordinate timeout ownership with the reaper, cancel obsolete timers, and avoid signaling again after the original group is gone. This item is from source inspection. The isolated SIGTERM-resistant helper tests passed both with the group leader still running and with it already exited.
+- **Alert timing.** Month rollover and all-day filtering passed, as did both DST transitions, including separate fall-back occurrences across a restart. The due reminder now gets delivered before the deliberately slow panel callback. A fake 30-second cost scan also allowed the usage ledger write and a socket status reply from the app's main actor while still in progress. A separate 400 ms slow usage-provider test confirms the existing alert still waits for the slowest provider while the panel gets the fast reading early (`Sources/KairoCore/Usage/UsageMonitor.swift:80–104,108–122`). This is the existing one-final-batch behavior. Immediate delivery across providers would require posting the first alert once and appending later crossing messages to that batch.
+- **Pace coverage so far.** Five-hour deficit and run-out projection, weekly reserve, even pace, the one-minute rate floor, exhaustion, and exact reset boundaries pass against `PaceMath`.
+- **Installer follow-up for Bunny.** The working guard rejects a directly linked `Applications` or `.local/bin` and staged copy/signature failures keep the working bundle. A linked `~/.local` is still handled too late. At `scripts/install-app:29–36,75–104`, the installer swaps Kairo and deletes the old AgentPet bundle, then creates `bin` outside the home through the linked parent, and only then reports failure. The new isolated test reproduces all three changes. Resolve and validate both chains before making either directory or replacing either app.
+- **Instance-lock follow-up for Bunny.** The new lock serializes socket ownership. The losing process now performs ten synchronous socket attempts and sleeps on the main actor at `Sources/KairoApp/AppDelegate.swift:26–37`. Migration also runs synchronously ahead of the lock, so two cold starts may still do migration I/O together. Lock before migrating and keep disk work and handoff retry waits off the main actor. Separately, `Sources/KairoCore/Transport/InstanceLock.swift:21–23` closes the same descriptor in both `release` and `deinit`. Make explicit release idempotent or let deinitialization be the sole owner of the close. These are source findings.
+- **Runtime retest of the new lock.** A signed scratch build with the v0.2 lock passed all 12 simultaneous launch pairs. With the lock held and a scratch socket deliberately withholding replies, the losing launch took 12.26 seconds to exit. This confirms the synchronous retry problem independently of the original two-process race.
+- **Successful child-exit handling can discard a valid result.** The normal-exit fixture writes to both streams, starts a helper holding them open and exits zero. The v0.2 runner reproducibly returned timeout, exit -1 and two empty streams at the one-second deadline (`Sources/KairoCore/Usage/CodexBarRunner.swift:38–48,77–96`). A separate scratch helper confirmed that SIGTERM was blocked even though it had the default handler. Explicitly set the spawned children's signal mask so process-group SIGTERM can close inherited pipes promptly. The SIGKILL fallback itself passed.
+- **The Calendar tab loses all-day events at the EventKit boundary.** `Sources/KairoCore/Calendar/NextEvent.swift:135–138` filters all-day results before the tab can see them and hardcodes `isAllDay: false` on the remainder. Return the real flag with the source events. The reminder query already filters all-day events independently. This finding is from source inspection with simulated Calendar tab coverage.
+- **Recent windows convert unpriced activity to a zero cost.** At `Sources/KairoCore/Panel/PanelBuilder.swift:217–229,241–266`, priced zero-use days make the presence check succeed even if every token-producing day is unpriced. The fixture has 33 unpriced tokens and no priced activity, yet the weekly block reports $0. Keep the window cost nil when the grouped activity is wholly unpriced, and preserve genuine free/zero-use totals. The same aggregation is used for the 30-day stats.
+- **Top model can come from tomorrow.** `Sources/KairoCore/Panel/PanelBuilder.swift:271–279` applies the 30-day start bound without the matching end bound. The day chart and tokens exclude the next local day, but its model can win and inflate the share denominator. Use the same inclusive local date interval for both.
+- **Passed with simulated data in the isolated core build.** The four recent windows were contiguous, non-overlapping and correct across a local month boundary and the spring DST change. The partial flags and shared Claude placement were correct. The overview used window length and included group-specific 5-hour windows. The Calendar tab's month rollover, exclusive end of an all-day event and local date/time after spring-forward all passed. Eight of ten pace and core panel tests passed; the two failed tests are the aggregation findings above.
+- **Automated on macOS with simulated data.** A fresh v0.2 debug build and the standalone scratch integration run passed. The usage alert was durably recorded, MainActor status responded, the Panel endpoint showed the 94% 5-hour reading, and Stats reported the active cost process group, all by 0.77 seconds in the 30-second fake cost scan. The app test now checks both the MainActor-backed Status response and the Panel endpoint during that scan.
+- **Verified against real accounts.** No checks in this lane.
+- **Exercised on macOS by hand.** No visual interactions, real calendar permission flow or login registration were exercised by hand.
+- **Full-suite result on the v0.2 working diff.** `swift build` passed. `swift test` ran 178 core tests with five failed tests and 19 app tests with all passing. Four core failures are the migration retry, unpriced grouping, future top model and successful-parent cleanup regressions above. The fifth is the older hard-coded 0.1.2 assertion at `Tests/KairoCoreTests/RenameMigrationTests.swift:134`, which now fails in the v0.2 unbundled test binary. The current installer harness passed four of five tests. Its remaining failure is the linked `.local` parent.
+
+## Bunny (t2w): v0.2 DONE, data layer (CONTRACTS v1.8) + CodexBar-style panel, 2026-12-08 03:20
+
+Sunny's v0.2 brief (data layer via Artu 1's v02-spec.md, panel brief to Bunny). Bunny ran the whole gate (Artu 1 near its limit). Codex reviewed in parallel; its Release*ReviewTests caught real bugs that are fixed here.
+
+### Built
+- **KairoCore/Panel** (pure, unit-tested; CONTRACTS section 14):
+  - `PaceMath`: pace line, reset text, "Updated" text.
+  - `PanelBuilder`: tabs, provider pages with the Claude Personal/Work switch, the overview and history blocks. History blocks hold 30 days, a stats grid with no fake 0s, "Recent windows" (four weeks, partial estimate) and the top model.
+  - `CalendarTabBuilder`: month grid, today, next 7 days.
+  - `AppStats`.
+  - The v0.1 UI's grouping rules moved here (`UsageLayout.swift` removed), so the panel and `kairo panel` show the same model.
+- **Data:**
+  - `UsageReading.plan` (CodexBar `loginMethod`) and `windowMinutes`.
+  - `DailyUsage.models` (from `modelBreakdowns`).
+  - `costDays` 30. `history.refreshMinutes` default **60** (a 30-day Claude cost run measured 4.7 / 4.8 s on Sunny's Mac). `costRefreshSeconds` still wins if set. Scans never overlap (actor).
+- **Socket / CLI:** ops `panel` and `stats`; `kairo panel [--json]`, `kairo stats [--json]` (phys_footprint memory, CPU, codexbar runs, last scan times, live child groups).
+- **Process hygiene:**
+  - `ProcessRunner` is now posix_spawn with its own process group and only stdin/out/err inherited. A timeout, or a normal exit that leaves helpers, sends SIGTERM to the group, then SIGKILL after 1 s.
+  - Fixed while doing it: posix_spawn inherited the GCD thread's blocked signal mask, so SIGTERM never reached the children (now SETSIGMASK empty + SETSIGDEF).
+- **Single instance:** `flock` on `<data>/kairo.lock` (Codex's v0.1.1 finding: two direct launches could both stay up).
+- **install-app** (Codex's v0.1.1 findings):
+  - Every component of `~/Applications` and `~/.local/bin` is checked (no symlinks, resolves inside the real home) **before** anything changes.
+  - The new app is staged and codesign-verified next to the old one, then swapped; on failure the old app is restored.
+  - The `AgentPet.app` removal is resolved-path guarded.
+- **Fixes from Codex's review tests:**
+  - LegacyMigration refuses a linked Kairo root or nested folders, never writes through a link, and leaves no marker after a skipped subtree.
+  - Calendar reminders are sent before the panel's next-event update.
+  - Week/30d cost counts only priced days with usage (tokens-only means no price, never $0).
+  - The top model never counts future days.
+- **UI** (`Sources/KairoApp/UI`):
+  - Tab bar (Overview, Claude, Codex, Antigravity, Grok, Calendar) with letter badges or SF Symbols and one accent per provider (no logos).
+  - Provider page:
+    - header "Updated X ago" / label + plan / red stale-or-error line
+    - Claude Personal | Work switch
+    - window rows: "Gemini 5-hour 100% left" … "Resets in 4h 50m", 8 pt rounded bar, pace line
+    - 2x2 stats (only fields the data has)
+    - 30-day accent bar chart, max label top-right, hover caption; unpriced days show "tokens only" in Cost mode
+    - Recent windows, Top model + footnote, Tokens|Cost toggle
+    - footer: Refresh ⌘R, Settings ⌘, (opens config.json), Copy snapshot, mute, Quit ⌘Q
+  - Overview rows with 5-hour + weekly mini bars; clicking a row jumps to its tab and account.
+  - Calendar: month grid (today highlighted, dots, click a day to list it), Today, Next 7 days, and one help line for off / no permission / bare binary.
+  - Screenshots: the panel window sets `sharingType = .readOnly` and ignores outside clicks while macOS's screenshot tool is frontmost.
+  - Copy snapshot renders the current page at 2x to PNG on the clipboard.
+  - No timers while the panel is closed: the panel's TimelineView only runs on screen. Asleep, the pet holds its frame and pauses the hover poll (Phase 3).
+
+### Test results
+Passed with simulated data:
+- `swift test` green twice: **193 tests in 43 suites + KairoAppTests 19 in 6 suites**. `swift build -c release` clean (no warnings).
+- New: `PanelModelTests`, covering:
+  - the pace table (start, mid, 0 %, 100 %, after reset, missing reset or length), reset/updated text, windowMinutes
+  - Claude slots, not set up, unlabelled Personal, provider error
+  - history placement (combined wins, per-account, orphan, unattributed, single-account, noHistory)
+  - stats never 0 when unpriced, top model by cost or tokens
+  - the overview's worst pace
+  - config defaults and the legacy key, plan from the real fixtures, model breakdown parse/merge and old cost.json decode
+  - calendar states and the December 2026 grid
+- Also: InstanceLockTests. Codex's Release*ReviewTests pass. `Tests/InstallReview/test_install.py` 5/5. `gh-watch --self-test` ok.
+- Real app (debug, copied binaries, fake-codexbar, scratch home):
+  - `kairo panel --json`: 6 tabs, plans, pace lines, 30-day history, the combined Claude block, Grok noHistory, calendar noUsageString.
+  - `kairo stats`: 35 MB, 10 runs, 0 live groups.
+  - 50/50 notify exit 0, 0 fallbacks.
+- Process groups: a fake that leaves a background `sleep` returns in 17 ms with output intact and the child gone.
+- Screenshots: `docs/screens/panel-v02-{overview, claude-personal-tokens, claude-work-cost, codex-cost, antigravity-cost, grok, calendar, calendar-no-permission}.png`. Rendered with the app's own Copy snapshot code (`PanelSnapshot`), fake usage and a fake calendar. Offscreen renders, not screen captures.
+
+Verified against Sunny's real accounts (installed `~/Applications/Kairo.app`, built as 0.2.0 with `KAIRO_VERSION`, not tagged):
+- `kairo status` 0.2.0 running, 5 accounts, `sprites: atlas Rayquaza`.
+- `kairo stats`: 100 MB, 13 codexbar runs, 0 live child groups, last usage scan 11.0 s, cost scan 6.7 s.
+- `kairo panel`:
+  - Claude Personal and Work each have their own 30-day history.
+  - Codex, Grok (SuperGrok, no history) and Antigravity (4 windows) are present.
+  - The calendar state is `ok`, so Sunny has granted Calendar access.
+- 20 s later: 0 codexbar processes.
+- A logged-out Antigravity run (empty HOME) through the new runner timed out at 4 s and left 0 codexbar processes.
+- One 30-day Claude cost run: 4.7 / 4.8 s.
+
+Exercised on macOS by hand: nothing. No clicks on tabs, hover, the account switch, a calendar day, ⌘R / ⌘, / ⌘Q, Copy snapshot, or a real screenshot with the panel open.
+
+### Not done / for Sunny
+- **Tab order follows config.json.** Sunny's config lists grok before antigravity, so the live tabs read Claude, Codex, Grok, Antigravity. Swap the two provider lines for the brief's order.
+- `Requests` is never shown: CodexBar's cost JSON has no request count.
+- Grok's AppIcon.icns and menu-bar template are still not wired in (no request).
+- v0.2 is not tagged (not requested); the installed app reports 0.2.0 via `KAIRO_VERSION`.

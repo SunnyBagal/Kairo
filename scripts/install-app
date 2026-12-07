@@ -1,30 +1,76 @@
 #!/bin/sh
 # Installs Kairo for this user only. CONTRACTS.md sections 12 and 13.
 #   1. builds dist/Kairo.app (scripts/make-app)
-#   2. quits a running Kairo and a running AgentPet (the old name), replaces ~/Applications/Kairo.app,
-#      removes ONLY ~/Applications/AgentPet.app (the v0.1.1 install), relaunches Kairo
+#   2. copies it next to the installed app and verifies the copy (codesign --strict) BEFORE touching the
+#      installed one; only then quits Kairo and AgentPet (the old name), swaps the new app in, and removes
+#      ONLY ~/Applications/AgentPet.app (the v0.1.1 install); relaunches Kairo
 #   3. links ~/.local/bin/kairo, and ~/.local/bin/pet (old name, one release), to the CLI inside the app
 # No sudo. Never touches /Applications or any other app. Re-run it to upgrade.
+# Every path is checked after resolving symlinks: ~/Applications and ~/.local/bin must really be inside your
+# home, or nothing is changed.
 # Data: on first launch Kairo copies ~/Library/Application Support/AgentPet into .../Kairo (the old folder
 # is never changed or deleted).
 # Does NOT turn on Launch at Login (use the menu bar item) and does NOT edit any agent's settings.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
-dest_dir="$HOME/Applications"
-dest="$dest_dir/Kairo.app"
-old_app="$dest_dir/AgentPet.app"
-link_dir="$HOME/.local/bin"
 bundle_id=com.sunnybagal.kairo
 old_bundle_id=com.sunnybagal.agentpet
 lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 say() { echo "install-app: $*"; }
+die() { say "$*; nothing changed"; exit 1; }
+
+# real_dir <path>: the physical path of an existing directory (symlinks resolved), or empty.
+real_dir() { (cd "$1" 2>/dev/null && pwd -P) || true; }
+
+home_real=$(real_dir "$HOME")
+[ -n "$home_real" ] || die "cannot resolve your home folder"
+
+# check_dir <sub>: every existing component of $HOME/<sub> must be a real directory (no symlink) that resolves to
+# <real home>/<prefix>. Runs for every target BEFORE anything is created, quit, replaced or removed.
+check_dir() {
+    rel=""
+    for comp in $(echo "$1" | tr '/' ' '); do
+        rel="${rel:+$rel/}$comp"
+        p="$HOME/$rel"
+        if [ -L "$p" ]; then die "$p is a symlink"; fi
+        if [ -e "$p" ]; then
+            [ -d "$p" ] || die "$p is not a folder"
+            [ "$(real_dir "$p")" = "$home_real/$rel" ] || die "$p resolves outside $home_real/$rel"
+        fi
+    done
+}
+
+# safe_dir <sub>: create $HOME/<sub> (already checked) and print its physical path.
+safe_dir() {
+    mkdir -p "$HOME/$1"
+    check_dir "$1"
+    echo "$home_real/$1"
+}
+
+check_dir Applications
+check_dir .local/bin
 
 "$here/scripts/make-app" >/dev/null
 src="$here/dist/Kairo.app"
-[ -x "$src/Contents/MacOS/KairoApp" ] || { say "build failed, nothing changed"; exit 1; }
+[ -x "$src/Contents/MacOS/KairoApp" ] || die "build failed"
+codesign --verify --strict --deep "$src" || die "the built app does not verify"
 
-# quit_app <bundle id> <executable path>: polite quit, then wait, then a kill as the last resort.
+apps=$(safe_dir Applications)
+dest="$apps/Kairo.app"
+old_app="$apps/AgentPet.app"
+case "$dest" in "$home_real/Applications/Kairo.app") ;; *) die "unexpected destination $dest" ;; esac
+[ ! -L "$dest" ] || die "$dest is a symlink"
+
+# 1. Stage and verify the new app next to the installed one. The installed app is untouched so far.
+stage="$apps/.Kairo.app.new.$$"
+rm -rf "$stage"
+trap 'rm -rf "$stage"' EXIT
+ditto "$src" "$stage" || die "copy failed"
+codesign --verify --strict --deep "$stage" || die "the copied app does not verify"
+version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$stage/Contents/Info.plist")
+
+# 2. Quit Kairo and AgentPet (polite quit, wait, then kill as the last resort).
 quit_app() {
     if pgrep -f "$2" >/dev/null 2>&1; then
         osascript -e "tell application id \"$1\" to quit" >/dev/null 2>&1 || true
@@ -34,38 +80,44 @@ quit_app() {
             pkill -f "$2" || true
             sleep 0.5
         fi
-        say "quit the running $(basename "$(dirname "$(dirname "$(dirname "$2")")")")"
+        say "quit $3"
     fi
 }
-quit_app "$bundle_id" "$dest/Contents/MacOS/KairoApp"
-quit_app "$old_bundle_id" "$old_app/Contents/MacOS/PetApp"
+quit_app "$bundle_id" "$dest/Contents/MacOS/KairoApp" "the running Kairo"
+quit_app "$old_bundle_id" "$old_app/Contents/MacOS/PetApp" "the running AgentPet"
 
-mkdir -p "$dest_dir"
-case "$dest" in "$HOME/Applications/Kairo.app") ;; *) say "refusing unexpected destination $dest"; exit 1 ;; esac
-[ -e "$dest" ] && { rm -rf "$dest"; say "removed old $dest"; }
-ditto "$src" "$dest"
-codesign --verify --strict --deep "$dest"
+# 3. Swap: old aside, new in, then drop the old one. If the move fails, the old app is put back.
+backup="$apps/.Kairo.app.old.$$"
+if [ -e "$dest" ]; then mv "$dest" "$backup"; fi
+if mv "$stage" "$dest"; then
+    trap - EXIT
+    rm -rf "$backup"
+else
+    [ -e "$backup" ] && mv "$backup" "$dest"
+    die "could not move the new app into place (the previous app was restored)"
+fi
+say "installed $dest (version $version)"
 # Drop the build copy so Spotlight offers only the installed app.
 "$lsregister" -u "$src" >/dev/null 2>&1 || true
 rm -rf "$src"
-version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$dest/Contents/Info.plist")
-say "installed $dest (version $version)"
 "$lsregister" -f "$dest" >/dev/null 2>&1 || true
 
-# Upgrade from v0.1.1: remove exactly ~/Applications/AgentPet.app, nothing else.
-case "$old_app" in
-    "$HOME/Applications/AgentPet.app")
-        if [ -d "$old_app" ]; then
-            "$lsregister" -u "$old_app" >/dev/null 2>&1 || true
-            rm -rf "$old_app"
-            say "removed the old $old_app (its data folder is kept)"
-        fi ;;
-    *) say "refusing to remove unexpected path $old_app" ;;
-esac
+# Upgrade from v0.1.1: remove exactly ~/Applications/AgentPet.app (resolved), nothing else.
+if [ -e "$old_app" ] || [ -L "$old_app" ]; then
+    if [ -L "$old_app" ]; then
+        say "NOT removing $old_app: it is a symlink"
+    elif [ "$(real_dir "$old_app")" = "$home_real/Applications/AgentPet.app" ]; then
+        "$lsregister" -u "$old_app" >/dev/null 2>&1 || true
+        rm -rf "$old_app"
+        say "removed the old $old_app (its data folder is kept)"
+    else
+        say "NOT removing $old_app: it does not resolve inside $home_real/Applications"
+    fi
+fi
 
-mkdir -p "$link_dir"
+bin=$(safe_dir .local/bin)
 for name in kairo pet; do
-    link="$link_dir/$name"
+    link="$bin/$name"
     if [ -e "$link" ] && [ ! -L "$link" ]; then
         say "NOT linking: $link exists and is not a symlink (left alone)"
     else
@@ -73,7 +125,7 @@ for name in kairo pet; do
         say "linked $link -> $dest/Contents/MacOS/kairo"
     fi
 done
-case ":$PATH:" in *":$link_dir:"*) ;; *) say "note: $link_dir is not on your PATH; add: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;; esac
+case ":$PATH:" in *":$HOME/.local/bin:"*|*":$bin:"*) ;; *) say "note: ~/.local/bin is not on your PATH; add: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;; esac
 
 # A dev build holding the socket would make the new app hand over and quit at launch.
 dev=$(pgrep -f "/.build/(release|debug)/(KairoApp|PetApp)$" 2>/dev/null | head -1 || true)

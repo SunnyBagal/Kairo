@@ -92,6 +92,7 @@ public enum UsageEngine {
         var billingFresh = false
         var updatedAt: Date?
         var anyFresh = false
+        var plan: String?
         var key: String { "\(provider)|\(accountId)" }
     }
 
@@ -122,6 +123,7 @@ public enum UsageEngine {
                 let key = "\(a.provider)|\(a.accountId)"
                 var m = out[key] ?? MergedAccount(provider: a.provider, accountId: a.accountId, email: a.email)
                 m.email = m.email ?? a.email
+                if let p = a.plan, m.plan == nil || fresh { m.plan = p }
                 m.anyFresh = m.anyFresh || fresh
                 if let u = a.updatedAt, m.updatedAt.map({ u > $0 }) ?? true { m.updatedAt = u }
                 if let b = a.billingDetail, m.billing == nil || (fresh && !m.billingFresh) {
@@ -319,6 +321,10 @@ public enum UsageEngine {
             .filter { allProviders.contains($0.provider) }
         state.lastGood = sorted(state.lastGood, config: config)
 
+        // v1.8: the plan CodexBar reported for the account (header of the provider page).
+        for i in readings.indices where readings[i].plan == nil {
+            readings[i].plan = merged[readings[i].accountKey]?.plan
+        }
         return Output(readings: readings, state: state, crossings: crossings, alertEvent: alertEvent(crossings, now: now))
     }
 

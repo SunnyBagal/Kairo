@@ -143,6 +143,8 @@ public actor CostMonitor {
     public private(set) var series: [CostSeries]
     public private(set) var lastRefresh: Date?
     public private(set) var isRefreshing = false
+    /// v1.8: wall time of the last scan (for `kairo stats`).
+    public private(set) var lastScanSeconds: Double?
     private let paths: PetPaths
     private let fetcher: CostFetcher
     private let clock: @Sendable () -> Date
@@ -185,7 +187,9 @@ public actor CostMonitor {
         defer { isRefreshing = false }
         let (cfg, _) = PetConfig.load(paths: paths, createIfMissing: false)
         let now = clock()
+        let began = Date()
         let fresh = await fetcher.fetchAll(cfg, now: now)
+        lastScanSeconds = Date().timeIntervalSince(began)
         let previous = Dictionary(series.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         series = fresh.map { s in
             guard s.state == .error, let old = previous[s.id], !old.days.isEmpty else { return s }

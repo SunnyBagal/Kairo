@@ -66,6 +66,18 @@ public struct IdleConfig: Codable, Sendable, Equatable {
     }
 }
 
+/// v1.8: `history.refreshMinutes`: how often `codexbar cost` runs. Default 60 (one 30-day Claude scan measured
+/// 4.7 s on Sunny's Mac, over the 2 s budget for a 15-minute cadence), minimum 5, maximum 1440.
+public struct HistoryConfig: Codable, Sendable, Equatable {
+    public var refreshMinutes: Int = 60
+    public init(refreshMinutes: Int = 60) { self.refreshMinutes = refreshMinutes }
+    enum CodingKeys: String, CodingKey { case refreshMinutes }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        refreshMinutes = min(1440, max(5, try c.decodeIfPresent(Int.self, forKey: .refreshMinutes) ?? 60))
+    }
+}
+
 /// config.json (CONTRACTS.md section 6). Every key optional.
 public struct PetConfig: Codable, Sendable, Equatable {
     public var threshold: Double
@@ -80,10 +92,13 @@ public struct PetConfig: Codable, Sendable, Equatable {
     public var claudeConfigDirs: [String]?
     /// v1.7: absolute path to the codexbar CLI. Optional; otherwise PATH, then the Homebrew locations.
     public var codexbarPath: String?
-    /// v1.4: `codexbar cost` refresh interval. Default 900 s (it scans logs), minimum 300.
-    public var costRefreshSeconds: Double = 900
-    /// v1.4: days of history per series. Default 7, 1...31.
-    public var costDays: Int = 7
+    /// `codexbar cost` refresh interval in seconds. v1.8: from `history.refreshMinutes` (default 60 min); the v1.4 key
+    /// `costRefreshSeconds` still wins when set (minimum 300).
+    public var costRefreshSeconds: Double = 3600
+    /// Days of history per series. v1.8 default 30 (was 7), 1...31.
+    public var costDays: Int = 30
+    /// v1.8.
+    public var history = HistoryConfig()
     /// v1.4: per `codexbar cost` invocation. Default 120 s (a cold log scan is slow), 10...300.
     public var costTimeoutSeconds: Double = 120
     /// v1.6.
@@ -116,7 +131,7 @@ public struct PetConfig: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case threshold, refreshSeconds, fetchTimeoutSeconds, maxReadingAgeSeconds, labels, providers, alertSound
         case claudeConfigDirs, costRefreshSeconds, costDays, costTimeoutSeconds, codexbarPath
-        case pomodoro, calendar, idle
+        case pomodoro, calendar, idle, history
     }
 
     public init(from decoder: Decoder) throws {
@@ -131,8 +146,13 @@ public struct PetConfig: Codable, Sendable, Equatable {
         alertSound = try c.decodeIfPresent(String.self, forKey: .alertSound)
         claudeConfigDirs = try c.decodeIfPresent([String].self, forKey: .claudeConfigDirs)
         codexbarPath = try c.decodeIfPresent(String.self, forKey: .codexbarPath)
-        costRefreshSeconds = max(300, try c.decodeIfPresent(Double.self, forKey: .costRefreshSeconds) ?? 900)
-        costDays = min(31, max(1, try c.decodeIfPresent(Int.self, forKey: .costDays) ?? 7))
+        history = try c.decodeIfPresent(HistoryConfig.self, forKey: .history) ?? HistoryConfig()
+        if let legacy = try c.decodeIfPresent(Double.self, forKey: .costRefreshSeconds) {
+            costRefreshSeconds = max(300, legacy)
+        } else {
+            costRefreshSeconds = Double(history.refreshMinutes) * 60
+        }
+        costDays = min(31, max(1, try c.decodeIfPresent(Int.self, forKey: .costDays) ?? 30))
         costTimeoutSeconds = min(300, max(10, try c.decodeIfPresent(Double.self, forKey: .costTimeoutSeconds) ?? 120))
         pomodoro = try c.decodeIfPresent(PomodoroConfig.self, forKey: .pomodoro) ?? PomodoroConfig()
         calendar = try c.decodeIfPresent(CalendarConfig.self, forKey: .calendar) ?? CalendarConfig()

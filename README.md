@@ -81,6 +81,18 @@ Notes:
 - **Permission and bundle id:** macOS ties the Calendar permission to the bundle id `com.sunnybagal.kairo` and the app's signature. The app is ad-hoc signed, so each rebuild has a new signature. After `scripts/install-app`, macOS may ask again, or list Kairo twice in System Settings > Privacy & Security > Calendars. Allow it again, and remove the stale entry if you like.
 - **Sprite sheet:** if `sprite-atlas.json` points at an image in `~/Downloads` (or Desktop or Documents), macOS also asks for access to that folder. The built-in dragon shows until the sheet loads. `kairo status` shows which art is in use.
 
+## The panel (v0.2)
+
+Click the pet (or **Open Panel** in the menu bar item) for a CodexBar-style panel with tabs: **Overview**, one per enabled provider (Claude, Codex, Antigravity, Grok), and **Calendar**. Each provider has its own accent colour and a letter badge (not a company logo).
+
+- **Provider page:** "Updated N min ago" and the account label + plan; a red line if the reading is stale or failed; one bar per quota window ("Gemini 5-hour 100% left", "Resets in 4h 50m") with a pace line ("12% in deficit · Runs out in 1h 20m" or "30% in reserve · Lasts until reset"); Today / 30 days / 30d tokens (only what the data has, never a made-up $0); a 30-day bar chart (hover a bar for its date and value); "Recent windows" (the last four weeks, "partial estimate" when a day is missing or unpriced); the top model; the Tokens | Cost switch. Claude has a Personal | Work switch.
+- **Overview:** one row per account with 5-hour and weekly bars; click a row to open its tab.
+- **Calendar:** this month (today highlighted, a dot on days with events, click a day to list them), Today and the next 7 days. It needs Calendar access for Kairo.app.
+- **Footer:** Refresh (⌘R), Settings (⌘, opens config.json), Copy snapshot (the current page as a PNG on the clipboard), mute, Quit (⌘Q).
+- The panel can be captured by screenshot tools and stays open while macOS's screenshot tool is active.
+- `kairo panel` / `kairo panel --json` print the same data; `kairo stats` shows memory, CPU, codexbar runs and scan times.
+- History refreshes every 60 minutes by default (`"history": {"refreshMinutes": 60}`), because a 30-day Claude scan takes about 5 s.
+
 ## Install and run
 
 Kairo installs for your user only: `~/Applications/Kairo.app` and a link at `~/.local/bin/kairo`. Once installed it needs nothing from this repo or from `.build`. Config and state stay in `~/Library/Application Support/Kairo`.
