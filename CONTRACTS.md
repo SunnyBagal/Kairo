@@ -197,6 +197,7 @@ config.json (every key optional):
   "threshold": 90,
   "refreshSeconds": 300,
   "fetchTimeoutSeconds": 20,
+  "alertSound": "Glass",
   "labels": { "personal@example.com": "Personal", "work@example.com": "Work" },
   "providers": [
     {"id": "claude", "allAccounts": true},
@@ -218,6 +219,7 @@ state.json:
   "lastRefresh": "2026-12-07T15:32:20Z"
 }
 ```
+`alertSound` (v1.3, optional): macOS system sound name played for `priority: high` events, or `"none"`. Read at app start.
 A corrupt state.json is renamed to `state.json.corrupt` and the app starts empty. Nothing is ever written to `~/.claude`, `~/.codex`, `~/.gemini`, `~/.codexbar` or the Keychain.
 
 ## 7. Sprites and sound

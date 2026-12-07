@@ -28,6 +28,8 @@ public struct PetConfig: Codable, Sendable, Equatable {
     public var maxReadingAgeSeconds: Double
     public var labels: [String: String]
     public var providers: [ProviderSpec]
+    /// macOS system sound name for high-priority events ("Glass", "Ping", ...) or "none". nil: UI default.
+    public var alertSound: String?
 
     public static let defaultProviders: [ProviderSpec] = [
         .init(id: "claude", allAccounts: true),
@@ -50,7 +52,7 @@ public struct PetConfig: Codable, Sendable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case threshold, refreshSeconds, fetchTimeoutSeconds, maxReadingAgeSeconds, labels, providers
+        case threshold, refreshSeconds, fetchTimeoutSeconds, maxReadingAgeSeconds, labels, providers, alertSound
     }
 
     public init(from decoder: Decoder) throws {
@@ -62,6 +64,7 @@ public struct PetConfig: Codable, Sendable, Equatable {
         fetchTimeoutSeconds = min(20, max(1, try c.decodeIfPresent(Double.self, forKey: .fetchTimeoutSeconds) ?? d.fetchTimeoutSeconds))
         maxReadingAgeSeconds = try c.decodeIfPresent(Double.self, forKey: .maxReadingAgeSeconds) ?? d.maxReadingAgeSeconds
         labels = try c.decodeIfPresent([String: String].self, forKey: .labels) ?? d.labels
+        alertSound = try c.decodeIfPresent(String.self, forKey: .alertSound)
         // Duplicate provider ids: first one wins.
         var seen = Set<String>()
         providers = (try c.decodeIfPresent([ProviderSpec].self, forKey: .providers) ?? d.providers)

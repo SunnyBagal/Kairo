@@ -18,6 +18,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? paths.ensureDirectory()
 
         ui = PetController()
+        let (config, _) = PetConfig.load(paths: paths)
+        if let sound = config.alertSound { ui.setAlertSound(sound) }
         monitor = UsageMonitor(paths: paths)
 
         // Bus -> UI.
