@@ -4,7 +4,7 @@ import Darwin
 #endif
 
 public enum SocketError: Error, CustomStringConvertible {
-    case pathTooLong, system(String, Int32), timeout, alreadyRunning, closed, tooLong
+    case pathTooLong, system(String, Int32), timeout, alreadyRunning, closed, tooLong, notOurSocket
 
     public var description: String {
         switch self {
@@ -14,6 +14,7 @@ public enum SocketError: Error, CustomStringConvertible {
         case .alreadyRunning: return "another AgentPet is already listening"
         case .closed: return "connection closed"
         case .tooLong: return "line too long"
+        case .notOurSocket: return "socket path exists and is not our socket"
         }
     }
 }
@@ -75,7 +76,10 @@ func readLine(_ fd: Int32, deadline: Date, maxBytes: Int = maxLineBytes) throws 
     var buf = Data()
     var chunk = [UInt8](repeating: 0, count: 4096)
     while true {
-        if let nl = buf.firstIndex(of: 0x0A) { return buf[buf.startIndex..<nl] }
+        if let nl = buf.firstIndex(of: 0x0A) {
+            guard nl - buf.startIndex <= maxBytes else { throw SocketError.tooLong }
+            return buf[buf.startIndex..<nl]
+        }
         if buf.count > maxBytes { throw SocketError.tooLong }
         var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
         let r = poll(&pfd, 1, ms(until: deadline))
@@ -86,10 +90,7 @@ func readLine(_ fd: Int32, deadline: Date, maxBytes: Int = maxLineBytes) throws 
             if errno == EAGAIN || errno == EINTR { continue }
             throw SocketError.system("read", errno)
         }
-        if n == 0 {
-            if buf.isEmpty { throw SocketError.closed }
-            return buf  // peer closed without newline: accept what we have
-        }
+        if n == 0 { throw SocketError.closed }  // unterminated frames are rejected
         buf.append(contentsOf: chunk[0..<n])
     }
 }
@@ -139,7 +140,10 @@ public final class PetServer: @unchecked Sendable {
 
     public func start() throws {
         // A live server already owns the path: do not steal it.
-        if FileManager.default.fileExists(atPath: path) {
+        var st = stat()
+        if lstat(path, &st) == 0 {
+            // Only ever remove a stale socket we own. Never a regular file, link, or someone else's socket.
+            guard (st.st_mode & S_IFMT) == S_IFSOCK, st.st_uid == getuid() else { throw SocketError.notOurSocket }
             if (try? PetClient.send(WireRequest(op: .ping), socketPath: path, connectTimeout: 0.3, total: 0.6)) != nil {
                 throw SocketError.alreadyRunning
             }
@@ -193,7 +197,7 @@ public final class PetServer: @unchecked Sendable {
                 do {
                     let line = try readLine(c, deadline: Date().addingTimeInterval(2))
                     if let req = try? PetJSON.decoder().decode(WireRequest.self, from: line) {
-                        response = await handler(req)
+                        response = req.v == petProtocolVersion ? await handler(req) : .failure("unsupported version \(req.v)")
                     } else {
                         response = .failure("bad request")
                     }

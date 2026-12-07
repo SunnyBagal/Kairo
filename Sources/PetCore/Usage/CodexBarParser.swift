@@ -14,6 +14,14 @@ public struct RawAccount: Sendable, Hashable {
     public var windows: [Window]
     public var billingDetail: String?
     public var updatedAt: Date?
+    /// CodexBar marked this entry as cached/stale, or it came from the app cache.
+    public var cached: Bool = false
+    /// CodexBar's reported age of the data, if any.
+    public var ageSeconds: Double? = nil
+
+    /// Accounts without a validated email or organization id: shown, never alerted.
+    public var isIdentified: Bool { accountId != Self.unidentified }
+    public static let unidentified = "unidentified"
 }
 
 /// Result of one CodexBar invocation (one provider, with or without --all-accounts).
@@ -24,14 +32,19 @@ public struct FetchResult: Sendable {
     public var errors: [String]
     public var fetchedAt: Date
     public var durationMs: Int
+    /// false when the invocation failed (nonzero exit, timeout, launch error). Rows from a failed
+    /// invocation are shown but can never alert.
+    public var succeeded: Bool
 
-    public init(provider: String, allAccounts: Bool = false, accounts: [RawAccount], errors: [String], fetchedAt: Date, durationMs: Int = 0) {
+    public init(provider: String, allAccounts: Bool = false, accounts: [RawAccount], errors: [String], fetchedAt: Date,
+                durationMs: Int = 0, succeeded: Bool = true) {
         self.provider = provider
         self.allAccounts = allAccounts
         self.accounts = accounts
         self.errors = errors
         self.fetchedAt = fetchedAt
         self.durationMs = durationMs
+        self.succeeded = succeeded
     }
 }
 
@@ -53,8 +66,9 @@ public enum CodexBarParser {
         var accounts: [RawAccount] = []
         var errors: [String] = []
         for entry in entries {
-            if let err = entry["error"] as? [String: Any] {
-                let msg = (err["message"] as? String) ?? "unknown error"
+            if entry["error"] != nil, !(entry["error"] is NSNull) {
+                let err = entry["error"] as? [String: Any]
+                let msg = (err?["message"] as? String) ?? (entry["error"] as? String) ?? "unknown error"
                 if allAccountsRun, benignAllAccountsErrors.contains(where: { msg.lowercased().contains($0) }) { continue }
                 errors.append(Redact.message(msg))
                 continue
@@ -62,26 +76,29 @@ public enum CodexBarParser {
             guard let usage = entry["usage"] as? [String: Any] else { continue }
             // Args errors report provider "cli"; otherwise trust the entry, falling back to the request.
             let p = (entry["provider"] as? String).flatMap { $0 == "cli" ? nil : $0 } ?? provider
-            if let a = account(from: usage, provider: p) { accounts.append(a) }
+            if var a = account(from: usage, provider: p) {
+                a.cached = isCached(entry) || isCached(usage)
+                a.ageSeconds = number(entry["ageSeconds"]) ?? number(usage["ageSeconds"])
+                accounts.append(a)
+            }
         }
         return (accounts, errors)
     }
 
     static func account(from usage: [String: Any], provider: String) -> RawAccount? {
         let identity = usage["identity"] as? [String: Any]
-        let email = ((usage["accountEmail"] as? String) ?? (identity?["accountEmail"] as? String))?.lowercased()
-        let org = (usage["accountOrganization"] as? String) ?? (identity?["accountOrganization"] as? String)
-        let accountId: String
-        if let email, email.contains("@") { accountId = email }
-        else if let org, !org.isEmpty { accountId = "org:\(org.lowercased())" }
-        else { accountId = "default" }
+        let email = validEmail((usage["accountEmail"] as? String) ?? (identity?["accountEmail"] as? String))
+        let org = validOrg((usage["accountOrganization"] as? String) ?? (identity?["accountOrganization"] as? String))
+        let accountId = email ?? org.map { "org:\($0)" } ?? RawAccount.unidentified
 
         var windows: [RawAccount.Window] = []
         for slot in ["primary", "secondary", "tertiary"] {
-            guard let w = usage[slot] as? [String: Any], let pct = number(w["usedPercent"]) else { continue }
-            let minutes = number(w["windowMinutes"]).map { Int($0) }
-            windows.append(.init(kind: WindowKind.from(minutes: minutes, slot: slot), usedPercent: pct,
-                                 resetsAt: (w["resetsAt"] as? String).flatMap(ISO8601.parse)))
+            guard let w = usage[slot] as? [String: Any], let pct = percent(w["usedPercent"]) else { continue }
+            let minutes = number(w["windowMinutes"]).flatMap { $0 >= 1 && $0 <= 10_000_000 ? Int($0) : nil }
+            var kind = WindowKind.from(minutes: minutes, slot: slot)
+            // Two distinct quotas with the same duration must not overwrite each other.
+            if windows.contains(where: { $0.kind == kind }) { kind = "\(kind)-\(slot)" }
+            windows.append(.init(kind: kind, usedPercent: pct, resetsAt: (w["resetsAt"] as? String).flatMap(ISO8601.parse)))
         }
         let billing = windows.isEmpty ? billingDetail(usage["providerCost"] as? [String: Any]) : nil
         guard !windows.isEmpty || billing != nil else { return nil }
@@ -91,18 +108,53 @@ public enum CodexBarParser {
 
     /// "USD 42.50 of 50.00 used", or "USD 3.20 used" when there is no limit.
     static func billingDetail(_ cost: [String: Any]?) -> String? {
-        guard let cost, let used = number(cost["used"]) else { return nil }
+        guard let cost, let used = number(cost["used"]), used >= 0, used < 1e12 else { return nil }
         let cur = (cost["currencyCode"] as? String) ?? ""
-        let limit = number(cost["limit"]) ?? 0
+        let limit = number(cost["limit"]).flatMap { $0 >= 0 && $0 < 1e12 ? $0 : nil } ?? 0
         let u = String(format: "%.2f", used)
         let prefix = cur.isEmpty ? "" : "\(cur) "
         return limit > 0 ? "\(prefix)\(u) of \(String(format: "%.2f", limit)) used" : "\(prefix)\(u) used"
     }
 
+    /// Finite numbers only; JSON booleans are not numbers.
     static func number(_ any: Any?) -> Double? {
-        if let n = any as? NSNumber { return n.doubleValue }
-        if let s = any as? String { return Double(s) }
-        return nil
+        let v: Double?
+        if let n = any as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+            v = n.doubleValue
+        } else if let s = any as? String {
+            v = Double(s)
+        } else {
+            v = nil
+        }
+        guard let v, v.isFinite else { return nil }
+        return v
+    }
+
+    /// A usage percentage: finite, 0...1000.
+    static func percent(_ any: Any?) -> Double? {
+        guard let v = number(any), v >= 0, v <= 1000 else { return nil }
+        return v
+    }
+
+    static let emailRegex = try! NSRegularExpression(pattern: "^[a-z0-9._%+-]+@[a-z0-9.-]+\\.[a-z]{2,}$")
+
+    static func validEmail(_ s: String?) -> String? {
+        guard let e = s?.trimmingCharacters(in: .whitespaces).lowercased(), e.count <= 254,
+              emailRegex.firstMatch(in: e, range: NSRange(e.startIndex..., in: e)) != nil else { return nil }
+        return e
+    }
+
+    /// Organization ids: [A-Za-z0-9_-]{1,64}, lowercased. Anything else is not an identity.
+    static func validOrg(_ s: String?) -> String? {
+        guard let o = s?.lowercased(), o.range(of: "^[a-z0-9_-]{1,64}$", options: .regularExpression) != nil else { return nil }
+        return o
+    }
+
+    static func isCached(_ d: [String: Any]) -> Bool {
+        if (d["stale"] as? Bool) == true || (d["cached"] as? Bool) == true || (d["isStale"] as? Bool) == true { return true }
+        if let src = (d["source"] as? String)?.lowercased(), src.contains("cache") || src == "codexbar-app" { return true }
+        return false
     }
 }
 

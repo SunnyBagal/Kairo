@@ -308,7 +308,7 @@ enum TH {
 
     @Test func missingBinaryIsAnErrorPerProvider() async {
         let results = await UsageFetcher(codexbarPath: "/nonexistent/codexbar").fetchAll(PetConfig(providers: [.init(id: "claude")]))
-        #expect(results.count == 1 && results[0].errors.first?.hasPrefix("cannot run") == true)
+        #expect(results.count == 1 && results[0].errors.first?.hasPrefix("codexbar not found at") == true && !results[0].succeeded)
     }
 
     @Test func monitorEndToEndWithDemoFixtures() async throws {
@@ -465,5 +465,139 @@ enum TH {
         _ = line.withCString { write(fd, $0, strlen($0)) }
         let data = try readLine(fd, deadline: Date().addingTimeInterval(1))
         return String(decoding: data, as: UTF8.self) + "\n"
+    }
+}
+
+// MARK: - Codex review fixes (HANDOFF "Codex review", commit 6c7f390)
+
+@Suite struct ReviewFixes {
+    @Test func unidentifiedAccountIsShownButNeverAlerts() {
+        let raw = #"[{"provider":"claude","usage":{"accountEmail":"not-an-email","updatedAt":"2026-12-07T15:34:00Z","primary":{"usedPercent":99,"windowMinutes":300,"resetsAt":"2026-12-07T17:00:00Z"}}}]"#
+        let (a, _) = CodexBarParser.parse(Data(raw.utf8), provider: "claude", allAccountsRun: false)
+        #expect(a.first?.accountId == "unidentified")
+        let out = TH.run([FetchResult(provider: "claude", accounts: a, errors: [], fetchedAt: TH.now)])
+        #expect(out.alertEvent == nil && out.readings.first?.usedPercent == 99)
+    }
+
+    @Test func missingOrFutureUpdatedAtNeverAlerts() {
+        #expect(TH.run([TH.fetch([TH.account(pct: 99, updatedAt: nil)])]).alertEvent == nil)
+        #expect(TH.run([TH.fetch([TH.account(pct: 99, updatedAt: TH.now.addingTimeInterval(3600))])]).alertEvent == nil)
+    }
+
+    @Test func failedInvocationRowsNeverAlert() {
+        var r = TH.fetch([TH.account(pct: 99)], errors: ["codexbar exited 1"])
+        r.succeeded = false
+        let out = TH.run([r])
+        #expect(out.alertEvent == nil && out.readings.first?.freshness == .stale)
+    }
+
+    @Test func cachedEntriesNeverAlert() {
+        let raw = #"[{"provider":"claude","source":"codexbar-app","usage":{"accountEmail":"work@example.com","updatedAt":"2026-12-07T15:34:00Z","primary":{"usedPercent":99,"windowMinutes":300,"resetsAt":"2026-12-07T17:00:00Z"}}}]"#
+        let (a, _) = CodexBarParser.parse(Data(raw.utf8), provider: "claude", allAccountsRun: false)
+        #expect(a.first?.cached == true)
+        #expect(TH.run([FetchResult(provider: "claude", accounts: a, errors: [], fetchedAt: TH.now)]).alertEvent == nil)
+    }
+
+    @Test func badNumbersAreDropped() {
+        let raw = #"[{"provider":"x","usage":{"accountEmail":"a@example.com","primary":{"usedPercent":true},"secondary":{"usedPercent":"NaN"},"tertiary":{"usedPercent":-5}}}]"#
+        #expect(CodexBarParser.parse(Data(raw.utf8), provider: "x", allAccountsRun: false).accounts.isEmpty)
+    }
+
+    @Test func sameDurationWindowsDoNotCollide() {
+        let raw = #"[{"provider":"x","usage":{"accountEmail":"a@example.com","primary":{"usedPercent":10,"windowMinutes":300},"secondary":{"usedPercent":20,"windowMinutes":300}}}]"#
+        #expect(CodexBarParser.parse(Data(raw.utf8), provider: "x", allAccountsRun: false).accounts.first?.windows.map(\.kind) == ["5h", "5h-secondary"])
+    }
+
+    @Test func staleWindowShowsLastGoodWithOriginalTime() throws {
+        let earlier = TH.now.addingTimeInterval(-600)
+        let first = TH.run([TH.fetch([TH.account(pct: 50, updatedAt: earlier)], at: earlier)], at: earlier)
+        // Now the same account comes back with an hour-old reading (stale): keep showing the last good one.
+        let out = TH.run(first.state, [TH.fetch([TH.account(pct: 70, updatedAt: TH.now.addingTimeInterval(-3600))])])
+        let r = try #require(out.readings.first)
+        #expect(r.usedPercent == 50 && r.fetchedAt == earlier && r.freshness == .stale && r.errorMessage != nil)
+        #expect(out.state.lastGood.first?.usedPercent == 50)
+    }
+
+    @Test func lastGoodHasNoAgeLimit() {
+        var s = PetState()
+        var r = UsageReading(provider: "claude", accountId: "work@example.com", label: "x", windowKind: "5h", usedPercent: 10,
+                             resetsAt: nil, fetchedAt: TH.now.addingTimeInterval(-30 * 86400), freshness: .fresh)
+        s.lastGood = [r]
+        let out = TH.run(s, [TH.fetch([], errors: ["timed out after 20s"])])
+        r.freshness = .stale
+        #expect(out.readings.first?.usedPercent == 10 && out.state.lastGood.count == 1)
+    }
+
+    @Test func noResetKeyFiresOnceAndIsNeverPruned() {
+        let a = TH.run([TH.fetch([TH.account(pct: 95, resetsAt: nil)])])
+        #expect(a.alertEvent != nil)
+        let muchLater = TH.now.addingTimeInterval(30 * 86400)
+        let b = TH.run(a.state, [TH.fetch([TH.account(pct: 96, resetsAt: nil, updatedAt: muchLater)], at: muchLater)], at: muchLater)
+        #expect(b.alertEvent == nil && b.state.firedAlerts.count == 1)
+    }
+
+    @Test func duplicateProviderIdsAndTimeoutCap() throws {
+        let c = try JSONDecoder().decode(PetConfig.self, from: Data(#"{"fetchTimeoutSeconds":90,"providers":[{"id":"claude"},{"id":"claude","enabled":false}]}"#.utf8))
+        #expect(c.providers.count == 1 && c.providers[0].enabled && c.fetchTimeoutSeconds == 20)
+        _ = TH.run([TH.fetch([TH.account(pct: 1)])], cfg: c)  // must not trap
+    }
+
+    @Test func sandboxBlocksWritesToAgentDirs() async throws {
+        let home = TH.tempDir()
+        try FileManager.default.createDirectory(at: home.appendingPathComponent(".codex"), withIntermediateDirectories: true)
+        let script = home.appendingPathComponent("probe.sh")
+        try "#!/bin/sh\ntouch \"$1/.codex/probe\" 2>/dev/null && echo wrote || echo blocked\n".write(to: script, atomically: true, encoding: .utf8)
+        chmod(script.path, 0o755)
+        let (exe, args) = try #require(ReadOnlyLaunch.wrap(bin: script.path, arguments: [home.path], home: home.path))
+        let r = await ProcessRunner().run(executable: exe, arguments: args, environment: ReadOnlyLaunch.environment(), timeout: 5)
+        #expect(String(decoding: r.stdout, as: UTF8.self) == "blocked\n")
+        #expect(!FileManager.default.fileExists(atPath: home.appendingPathComponent(".codex/probe").path))
+        #expect(ReadOnlyLaunch.environment(base: [:])["CODEXBAR_DISABLE_KEYCHAIN_ACCESS"] == "1")
+    }
+}
+
+@Suite(.serialized) struct SocketFixes {
+    func server() throws -> (PetServer, String) {
+        let path = TH.tempDir().appendingPathComponent("p.sock").path
+        let s = PetServer(path: path) { _ in WireAck(ok: true, op: .ping) }
+        try s.start()
+        return (s, path)
+    }
+
+    func exchange(_ path: String, _ bytes: String, closeWrite: Bool = true) throws -> String? {
+        let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(fd) }
+        var addr = try SockAddr.make(path)
+        guard SockAddr.connect(fd, &addr) == 0 else { return nil }
+        _ = bytes.withCString { write(fd, $0, strlen($0)) }
+        if closeWrite { shutdown(fd, SHUT_WR) }
+        return (try? readLine(fd, deadline: Date().addingTimeInterval(2))).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    @Test func unterminatedFrameIsRejected() throws {
+        let (s, path) = try server()
+        defer { s.stop() }
+        #expect(try exchange(path, #"{"v":1,"op":"ping"}"#) == nil)
+        #expect(try exchange(path, #"{"v":1,"op":"ping"}"# + "\n")?.contains(#""ok":true"#) == true)
+    }
+
+    @Test func wrongVersionIsRejected() throws {
+        let (s, path) = try server()
+        defer { s.stop() }
+        #expect(try exchange(path, #"{"v":2,"op":"ping"}"# + "\n")?.contains("unsupported version") == true)
+    }
+
+    @Test func lineJustOverLimitIsRejected() throws {
+        let (s, path) = try server()
+        defer { s.stop() }
+        let body = String(repeating: "a", count: maxLineBytes + 10)
+        #expect(try exchange(path, #"{"v":1,"op":"ping","x":""# + body + "\"}\n")?.contains("too long") == true)
+    }
+
+    @Test func regularFileAtSocketPathIsNeverDeleted() throws {
+        let path = TH.tempDir().appendingPathComponent("p.sock").path
+        try "precious".write(toFile: path, atomically: true, encoding: .utf8)
+        #expect(throws: SocketError.self) { try PetServer(path: path) { _ in .failure("x") }.start() }
+        #expect(try String(contentsOfFile: path, encoding: .utf8) == "precious")
     }
 }

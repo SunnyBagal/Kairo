@@ -21,8 +21,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         monitor = UsageMonitor(paths: paths)
 
         // Bus -> UI.
+        // UI work is queued, so the socket ack (dedupe decision only) stays well inside 200 ms.
         bus.subscribe { [weak self] message in
-            if case .event(let e) = message { self?.ui.show(coreEvent: e) }
+            guard case .event(let e) = message else { return }
+            Task { @MainActor in self?.ui.show(coreEvent: e) }
         }
 
         // Monitor -> bus. Alerts arrive only on the final update of a refresh, after state is saved.

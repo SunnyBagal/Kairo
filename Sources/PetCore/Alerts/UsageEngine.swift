@@ -74,9 +74,14 @@ public enum UsageEngine {
         var key: String { "\(provider)|\(accountId)" }
     }
 
-    static func isFresh(_ a: RawAccount, fetchedAt: Date, now: Date, maxAge: TimeInterval) -> Bool {
-        if let u = a.updatedAt, now.timeIntervalSince(u) > maxAge { return false }
-        return now.timeIntervalSince(fetchedAt) <= maxAge
+    /// Positive evidence only: successful invocation, not cached, an updatedAt that is present, not more
+    /// than 5 min in the future and not older than maxAge, and any reported age within maxAge.
+    static func isFresh(_ a: RawAccount, result: FetchResult, now: Date, maxAge: TimeInterval) -> Bool {
+        guard result.succeeded, !a.cached, let u = a.updatedAt else { return false }
+        let age = now.timeIntervalSince(u)
+        guard age >= -300, age <= maxAge else { return false }
+        if let reported = a.ageSeconds, reported > maxAge { return false }
+        return now.timeIntervalSince(result.fetchedAt) <= maxAge
     }
 
     /// Fresh beats stale; then newer updatedAt; then higher percent.
@@ -92,7 +97,7 @@ public enum UsageEngine {
         var out: [String: MergedAccount] = [:]
         for result in results {
             for a in result.accounts {
-                let fresh = isFresh(a, fetchedAt: result.fetchedAt, now: now, maxAge: maxAge)
+                let fresh = isFresh(a, result: result, now: now, maxAge: maxAge)
                 let key = "\(a.provider)|\(a.accountId)"
                 var m = out[key] ?? MergedAccount(provider: a.provider, accountId: a.accountId, email: a.email)
                 m.email = m.email ?? a.email
@@ -126,10 +131,9 @@ public enum UsageEngine {
         var providerErrors: [String: [String]] = [:]
         for r in results where !r.errors.isEmpty { providerErrors[r.provider, default: []].append(contentsOf: r.errors) }
 
-        // Last good of accounts not seen this time, for enabled providers, younger than 7 days.
-        let carried = previous.lastGood.filter {
-            merged[$0.accountKey] == nil && enabled.contains($0.provider) && now.timeIntervalSince($0.fetchedAt) < 7 * 86400
-        }
+        // Last good of accounts not seen this time, for enabled providers. Kept until the account comes back.
+        let carried = previous.lastGood.filter { merged[$0.accountKey] == nil && enabled.contains($0.provider) }
+        let lastGoodByID = Dictionary(previous.lastGood.map { ($0.id, $0) }, uniquingKeysWith: { a, b in a.fetchedAt > b.fetchedAt ? a : b })
 
         var accountList: [(provider: String, accountId: String, email: String?)] = merged.values.map { ($0.provider, $0.accountId, $0.email) }
         var seenCarried = Set<String>()
@@ -140,7 +144,7 @@ public enum UsageEngine {
 
         // Alerts: fresh, numeric, >= threshold, reset in the future, key never fired.
         var crossings: [Crossing] = []
-        for m in merged.values {
+        for m in merged.values where m.accountId != RawAccount.unidentified {
             let label = names[m.key] ?? ProviderNames.display(m.provider)
             for w in m.windows.values where w.fresh && w.usedPercent >= config.threshold {
                 if let reset = w.resetsAt, reset <= now { continue }
@@ -155,10 +159,11 @@ public enum UsageEngine {
         }
         crossings.sort { ($0.reading.label, WindowKind.sortRank($0.reading.windowKind)) < ($1.reading.label, WindowKind.sortRank($1.reading.windowKind)) }
 
-        // Prune fired keys 8 days after their reset (or after firing when there is no reset).
-        state.firedAlerts = state.firedAlerts.filter { key, firedAt in
-            let resetPart = key.split(separator: "|").last.map(String.init) ?? "none"
-            return now.timeIntervalSince(ISO8601.parseMinute(resetPart) ?? firedAt) < 8 * 86400
+        // Prune fired keys 8 days after their reset. Keys without a reset ("none") are never pruned, so such a
+        // window alerts at most once.
+        state.firedAlerts = state.firedAlerts.filter { key, _ in
+            guard let reset = key.split(separator: "|").last.flatMap({ ISO8601.parseMinute(String($0)) }) else { return true }
+            return now.timeIntervalSince(reset) < 8 * 86400
         }
 
         // Panel readings.
@@ -167,12 +172,21 @@ public enum UsageEngine {
             let label = names[m.key] ?? ProviderNames.display(m.provider)
             let ageNote = "reading is older than \(Int(maxAge / 60)) min"
             for w in m.windows.values {
+                let why = providerErrors[m.provider]?.first ?? ageNote
+                if !w.fresh, var lg = lastGoodByID["\(m.key)|\(w.kind)"] {
+                    // Not fresh now: show the last good value with its original time and the current error.
+                    lg.label = label
+                    lg.freshness = .stale
+                    lg.errorMessage = why
+                    readings.append(lg)
+                    continue
+                }
                 readings.append(UsageReading(
                     provider: m.provider, accountId: m.accountId, label: label, windowKind: w.kind,
                     usedPercent: w.usedPercent, resetsAt: w.resetsAt,
                     fetchedAt: w.fresh ? now : (w.updatedAt ?? now),
                     freshness: w.fresh ? .fresh : .stale,
-                    errorMessage: w.fresh ? nil : (providerErrors[m.provider]?.first ?? ageNote)))
+                    errorMessage: w.fresh ? (m.accountId == RawAccount.unidentified ? "no account identity: alerts off" : nil) : why))
             }
             if let b = m.billing {
                 readings.append(UsageReading(
@@ -198,12 +212,12 @@ public enum UsageEngine {
         }
         readings = sorted(readings, config: config)
 
-        // Last good: replace accounts that were fresh now; keep the rest (7 days).
-        let freshNow = readings.filter { $0.freshness == .fresh }
-        let freshAccounts = Set(freshNow.map(\.accountKey))
+        // Last good, per account x window: fresh windows replace their entry; everything else is kept.
+        let freshNow = readings.filter { $0.freshness == .fresh }.map { r -> UsageReading in var r = r; r.errorMessage = nil; return r }
+        let freshIDs = Set(freshNow.map(\.id))
         let allProviders = Set(config.providers.map(\.id))
-        state.lastGood = (previous.lastGood.filter { !freshAccounts.contains($0.accountKey) } + freshNow)
-            .filter { allProviders.contains($0.provider) && now.timeIntervalSince($0.fetchedAt) < 7 * 86400 }
+        state.lastGood = (previous.lastGood.filter { !freshIDs.contains($0.id) } + freshNow)
+            .filter { allProviders.contains($0.provider) }
         state.lastGood = sorted(state.lastGood, config: config)
 
         return Output(readings: readings, state: state, crossings: crossings, alertEvent: alertEvent(crossings, now: now))
@@ -232,7 +246,7 @@ public enum UsageEngine {
     }
 
     static func sorted(_ rs: [UsageReading], config: PetConfig) -> [UsageReading] {
-        let order = Dictionary(uniqueKeysWithValues: config.providers.map(\.id).enumerated().map { ($1, $0) })
+        let order = Dictionary(config.providers.map(\.id).enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
         return rs.sorted {
             (order[$0.provider] ?? 99, $0.label, WindowKind.sortRank($0.windowKind)) <
             (order[$1.provider] ?? 99, $1.label, WindowKind.sortRank($1.windowKind))

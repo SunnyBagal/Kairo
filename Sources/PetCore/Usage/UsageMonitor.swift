@@ -17,6 +17,8 @@ public actor UsageMonitor {
     public private(set) var readings: [UsageReading]
     public private(set) var configError: String?
     public private(set) var isRefreshing = false
+    public private(set) var saveError: String?
+    private var lastPartialCount = 0
     private let store: StateStore
     private let fetcher: UsageFetcher
     private let paths: PetPaths
@@ -63,6 +65,7 @@ public actor UsageMonitor {
     public func refresh() async -> UsageEngine.Output? {
         guard !isRefreshing else { return nil }
         isRefreshing = true
+        lastPartialCount = 0
         defer { isRefreshing = false }
         let (cfg, err) = PetConfig.load(paths: paths)
         config = cfg
@@ -70,14 +73,26 @@ public actor UsageMonitor {
 
         let partial = PartialCollector()
         let results = await fetcher.fetchAll(cfg, now: clock) { [weak self] r in
-            guard let self else { return }
-            let soFar = partial.add(r)
+            guard let self, let soFar = partial.add(r) else { return }
             await self.publishPartial(soFar)
         }
-        let out = UsageEngine.run(previous: state, results: results, config: cfg, now: clock())
-        state = out.state
+        partial.close()
+        var out = UsageEngine.run(previous: state, results: results, config: cfg, now: clock())
+        // Fired keys must be on disk before anyone hears the roar. If the save fails, keep the old ledger
+        // in memory so the crossing stays eligible next refresh, and report no alert now.
+        do {
+            try store.save(out.state)
+            state = out.state
+            saveError = nil
+        } catch {
+            saveError = "could not save state: \(error.localizedDescription)"
+            var keep = out.state
+            keep.firedAlerts = state.firedAlerts
+            state = keep
+            out.alertEvent = nil
+            out.crossings = []
+        }
         readings = out.readings
-        try? store.save(state)  // fired keys hit disk before anyone hears the roar
         await onUpdate?(Update(readings: out.readings, alertEvent: out.alertEvent, isFinal: true,
                                threshold: cfg.threshold, lastRefresh: state.lastRefresh))
         return out
@@ -85,6 +100,9 @@ public actor UsageMonitor {
 
     /// Readings for providers that answered so far; previous readings for the rest. No alerts, no state change.
     private func publishPartial(_ soFar: [FetchResult]) async {
+        // Callbacks can arrive out of order; never replace a newer partial view with an older subset.
+        guard soFar.count > lastPartialCount else { return }
+        lastPartialCount = soFar.count
         let done = Set(soFar.map(\.provider))
         var cfg = config
         cfg.providers = cfg.providers.map { var p = $0; p.enabled = p.enabled && done.contains(p.id); return p }
@@ -112,9 +130,13 @@ public actor UsageMonitor {
 private final class PartialCollector: @unchecked Sendable {
     private let lock = NSLock()
     private var results: [FetchResult] = []
-    func add(_ r: FetchResult) -> [FetchResult] {
+    private var closed = false
+    /// nil once the refresh has finished: late partials are dropped.
+    func add(_ r: FetchResult) -> [FetchResult]? {
         lock.lock(); defer { lock.unlock() }
+        guard !closed else { return nil }
         results.append(r)
         return results
     }
+    func close() { lock.lock(); closed = true; lock.unlock() }
 }

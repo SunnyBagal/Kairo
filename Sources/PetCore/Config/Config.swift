@@ -58,10 +58,14 @@ public struct PetConfig: Codable, Sendable, Equatable {
         let d = PetConfig()
         threshold = min(100, max(1, try c.decodeIfPresent(Double.self, forKey: .threshold) ?? d.threshold))
         refreshSeconds = max(30, try c.decodeIfPresent(Double.self, forKey: .refreshSeconds) ?? d.refreshSeconds)
-        fetchTimeoutSeconds = min(120, max(1, try c.decodeIfPresent(Double.self, forKey: .fetchTimeoutSeconds) ?? d.fetchTimeoutSeconds))
+        // 20 s is the spec's per-fetch limit: lower is allowed, higher is capped.
+        fetchTimeoutSeconds = min(20, max(1, try c.decodeIfPresent(Double.self, forKey: .fetchTimeoutSeconds) ?? d.fetchTimeoutSeconds))
         maxReadingAgeSeconds = try c.decodeIfPresent(Double.self, forKey: .maxReadingAgeSeconds) ?? d.maxReadingAgeSeconds
         labels = try c.decodeIfPresent([String: String].self, forKey: .labels) ?? d.labels
-        providers = try c.decodeIfPresent([ProviderSpec].self, forKey: .providers) ?? d.providers
+        // Duplicate provider ids: first one wins.
+        var seen = Set<String>()
+        providers = (try c.decodeIfPresent([ProviderSpec].self, forKey: .providers) ?? d.providers)
+            .filter { seen.insert($0.id.lowercased()).inserted }
     }
 
     public var enabledProviders: [ProviderSpec] { providers.filter(\.enabled) }
