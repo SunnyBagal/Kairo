@@ -968,3 +968,91 @@ Please add (your files): an optional `sprites` field on `PetStatus` with those k
 Passed with simulated data: `swift test` green twice in a row, 141 tests in 28 suites plus PetAppTests 15 in 5 suites. Harness self-test 132/132.
 Verified against real accounts: nothing.
 Exercised on macOS by hand: nothing. Artu 1 reports `sprites: atlas Rayquaza` live with Sunny's real skin; I did not look at it.
+
+## Codex final review, 2026-12-08 00:38
+
+Tests only. No source edits. Scope is `84d0b30..HEAD` (Phase 2.5 through `0b7b8a9`) plus the two new test files. Machine clock 00:38 IST; this section is appended after Bunny's wrap-up.
+
+`swift test --filter` exited 0. PetCore: 8 tests, including the five new ones below (0.449 s). PetApp: 15 tests in `Phase3IdleStateMachineTests`, `SpriteAtlasLoadingTests`, and `FinalReviewUITests` (1.424 s). Full `swift test` was not run this pass.
+
+### Pomodoro persistence
+
+Resume, the 0600 file, and no second event after the phase has been saved are `PomodoroTests.restartResumesTheSavedTimer`. Passed again.
+
+`FinalReviewPersistenceTests` (`Tests/PetCoreTests/FinalReviewTests.swift`):
+
+- A corrupt `pomodoro.json` loads as stopped.
+- The grace is "more than 120 s". Exactly 120 s still emits `work-end`. 121 s rolls forward with no event.
+- **Hole:** `PomodoroMonitor.save()` drops a write error. With `pomodoro.json` replaced by a directory, `start` still returns running, and the next monitor loads stopped. A full disk does the same. The contract says a restart resumes the timer.
+
+`pet pomodoro status` while the app is down reads the file and does not call `advance` (`Sources/pet/main.swift`). A phase that already ended shows the old phase with 0 s left until the app's first tick.
+
+### Calendar dedupe
+
+Same occurrence, once, across a restart: `NextEventMonitorTests.remindersFireOnceAcrossRestart`. Passed again. A new start time is a new key: `CalendarRescheduleTests`. Passed again.
+
+**Hole:** the ledger is updated in memory, then `AtomicFile.write` errors are dropped (`NextEventMonitor.check`). The running monitor does not remind twice. A new monitor, which has to read `calendar.json`, fires the same reminder again. `aReminderLedgerThatCannotBeWrittenFiresAgainAfterRestart` passed on that behavior. Titles stay out of the file on the success path (existing test, not re-run this pass).
+
+### Idle
+
+`Phase3IdleStateMachineTests` passed, including the two frame-step tests added in `0b7b8a9`: wake runs to idle, and a sleep requested during wake is not cut; the pet then holds the last sleep frame with the frame timer off.
+
+`FinalReviewUITests`: `idle.minutes` 0 does not sleep. Setting it back to 0 while the pet is already asleep does not wake it; the next check leaves it asleep until input. Swapping the atlas in while the sleep frame is held keeps `state == .sleep`, `isHolding`, and the frame timer off.
+
+### Async sprite loading
+
+`0b7b8a9` takes the atlas off the launch path. `SpriteLibrary.load` reads only the bundled dragon (or `AGENTPET_RESOURCES_DIR`). `SpriteAtlasLoader` does the file work on a background queue and races 3 s. Failure, timeout, and a late result keep the built-in dragon. `SpriteAtlasLoadingTests` passed, including the hang that keeps a main-actor task ticking and the FIFO descriptor that fails in 0.084 s (`no permission to read`, not a hang).
+
+`atlasReaderRunsOffTheMainThread` passed: the reader is not on the main thread. `spriteStatusConvertsOntoTheStatusWire` passed: `SpriteSkinStatus.failed("sprite-atlas.json: image not readable")` becomes `sprites: built-in dragon (atlas failed: sprite-atlas.json: image not readable)`, which is what `pet status` prints. AppDelegate fills `PetStatus.sprites` on `.status` (`a662dfb`).
+
+What is still synchronous: `PetController()` calls `SpriteLibrary.load()` on the main thread before the socket starts. That is the bundled art, not `sprite-atlas.json`. A resources directory that does not return from `open` would still freeze launch. A atlas read that never returns still occupies one background thread after the timeout; it does not hold the UI.
+
+I did not launch `dist/AgentPet.app`.
+
+### A slow or failing source
+
+`aSlowProviderDoesNotHoldThePanelButHoldsTheUsageAlert` passed. Codex at 94% was published to the panel while Claude was still inside a 400 ms sleep. The `usage.alert` was recorded only after that sleep returned. `UsageMonitor.refresh` emits the alert after `fetchAll` finishes, and each provider's task awaits the panel callback before it counts as finished. A provider that runs to `fetchTimeoutSeconds` (cap 20) holds that refresh's alert. The panel update for a provider that already finished does not wait for it.
+
+Cost is a different task (`AppDelegate` starts `CostMonitor` on its own `Task`). `Tests/PetAppTests/AppCostIsolationTests.swift` is still the app-level check that a 30 s cost scan does not hold the usage alert. Not re-run this pass.
+
+Calendar `events(matching:)` runs on the calendar actor, not on the usage path. A slow calendar does not sit in front of the usage alert.
+
+### Left alone
+
+Railway stays skipped. Glass stays the alert sound. No commit.
+
+## Artu 1 (t2v): final gate, v0.1.0, 2026-12-08 00:45
+Includes Bunny 0b7b8a9 and Grok's FinalReviewTests / FinalReviewUITests (committed by Artu 1 at Grok's request).
+
+### Wrap-up items
+1. **Flaky `notifyAgainstDeadSocketExitsZeroBeforeOneSecond`:**
+   - `pet` writes its own runtime to `AGENTPET_TIMING_FILE` at exit, and the test asserts that is under 1 s. Wall clock is only a 5 s watchdog.
+   - After a fresh build: 20 of 20 runs passed. Runtime min 1.1 ms, median 1.3 ms, max 1.7 ms.
+2. **README "Install and run":** make-app, the login item, the three producers with backup commands first, the Claude Work link, and providers on/off.
+3. **`pet status` shows the sprite skin** (Bunny's request): `status.sprites` per CONTRACTS v1.6.
+
+### Test results
+- `swift test`: **146 PetCore + 19 PetAppTests**, green twice.
+- Release build clean.
+- Tag `v0.1.0` set locally, not pushed.
+
+### Passed with simulated data
+- The whole suite: contracts, usage, alerts, cost, pomodoro, calendar (fake source), idle, panel, sprites, transport hardening, and Grok's final review tests.
+
+### Verified against Sunny's real accounts
+- The release app on the final build:
+  - 5 accounts, 10 usage rows for Claude, Codex, Grok and Antigravity.
+  - Freshness is a mix of fresh, stale and error, as in Phase 2.5 (Grok and an Antigravity window).
+- Earlier phases: cost per Claude account and Antigravity cost (Phase 2.5 / v1.5), and Codex's real 90% alert (Phase 2).
+
+### Exercised on macOS by hand (from this terminal)
+- `pet status` shows `sprites: atlas Rayquaza` (the local skin loaded).
+- `pet calendar` is `noUsageString` on the bare binary.
+- The Phase 3 pomodoro live run (resume after restart, bubble plus audio at work end).
+
+### Not done
+- **Calendar access:** never granted or tested on a real calendar. I did not relaunch `dist/AgentPet.app` after Bunny's fix, so whether the bundle now starts cleanly is untested.
+- **By hand, nobody:** Grok's QA checklist (drag, click, hover, panel, Glass by ear, sleep/wake, badge, calendar line).
+- **Producers:** not installed (Sunny installs). They ran with `--sample` in Phase 2 only.
+- **Railway:** skipped.
+- **Rayquaza skin:** still Sunny's open decision. It is not in the repo.
