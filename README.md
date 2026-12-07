@@ -26,6 +26,12 @@ AGENTPET_HOME=/tmp/ap-demo CODEXBAR_PATH=$PWD/scripts/fake-codexbar FAKE_CODEXBA
 - Second Claude account: see `docs/claude-two-accounts.md`.
 - Quit: right-click the pet and choose Quit.
 
+## Why a reading says "stale, open CodexBar"
+AgentPet runs CodexBar inside a read-only sandbox. All file writes are denied except temp folders, and CodexBar's Keychain access is off.
+If a provider token expires, CodexBar can't save a refreshed one from inside the sandbox. The reading then goes stale, and the panel badge says **stale, open CodexBar**.
+Open the CodexBar app (outside the sandbox) so it can refresh its login. The next AgentPet refresh (5 min, or Refresh in the panel) is fresh again.
+Stale readings never alert. The last good value stays visible with "as of HH:mm".
+
 ## Rules
 - Usage data comes only from the `codexbar` CLI. CodexBar runs inside a sandbox that denies writes to agent and CodexBar config directories, with Keychain access off. The app is read-only on every account.
 - Nothing is installed to /Applications. No launchd agents are registered, and ~/.claude/settings.json is not edited. Install snippets live in docs and you apply them yourself.
