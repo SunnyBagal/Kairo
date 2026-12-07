@@ -78,6 +78,62 @@ import Testing
         #expect(pet.animator.state == .alert)
     }
 
+    @Test func wakeAnimationFinishesThenThePetGoesBackToSleep() {
+        let (pet, idleSeconds, _) = sleepingPet()
+        defer { pet.idle.stop(); pet.animator.stop() }
+        // Step frames exactly as the frame timer would, until the sleep frame is held.
+        let reached1 = step(pet) { pet.animator.isHolding }
+        #expect(reached1, "pet.animator.isHolding")
+        #expect(pet.animator.currentFrame?.image === pet.animator.library.frames(for: .sleep).last?.image)
+
+        // Input: wake plays once and runs to its end.
+        idleSeconds.wrappedValue = 0
+        pet.idle.check()
+        #expect(pet.animator.state == .wake)
+        let reached2 = step(pet) { pet.animator.state == .idle }
+        #expect(reached2, "pet.animator.state == .idle")
+        #expect(!pet.animator.isSleeping)
+
+        // Away again: back to sleep, last sleep frame held, frame timer off.
+        idleSeconds.wrappedValue = 60
+        pet.idle.check()
+        #expect(pet.idle.isAsleep)
+        #expect(pet.animator.state == .sleep)
+        let reached3 = step(pet) { pet.animator.isHolding }
+        #expect(reached3, "pet.animator.isHolding")
+        #expect(pet.animator.state == .sleep)
+        #expect(!pet.animator.isTimerRunning)
+    }
+
+    @Test func sleepRequestedDuringWakeWaitsForTheWakeToFinish() {
+        let (pet, idleSeconds, _) = sleepingPet()
+        defer { pet.idle.stop(); pet.animator.stop() }
+        idleSeconds.wrappedValue = 0
+        pet.idle.check()
+        #expect(pet.animator.state == .wake)
+        // Away again before the wake has finished: the wake is not cut, then sleep follows and holds.
+        idleSeconds.wrappedValue = 60
+        pet.idle.check()
+        #expect(pet.idle.isAsleep)
+        #expect(pet.animator.state == .wake)
+        let reached4 = step(pet) { pet.animator.state == .sleep }
+        #expect(reached4, "pet.animator.state == .sleep")
+        let reached5 = step(pet) { pet.animator.isHolding }
+        #expect(reached5, "pet.animator.isHolding")
+        #expect(!pet.animator.isTimerRunning)
+    }
+
+    /// Advances frames one by one (at most 64) until the condition holds. Takes an explicit closure and
+    /// is called outside `#expect`: the macro evaluates sub-expressions eagerly, which would freeze an
+    /// `@autoclosure` argument at its first value.
+    private func step(_ pet: PetController, until ready: () -> Bool) -> Bool {
+        for _ in 0..<64 {
+            if ready() { return true }
+            pet.animator.advanceFrame()
+        }
+        return ready()
+    }
+
     private func sleepingPet() -> (PetController, Wrapped<TimeInterval>, Wrapped<Date>) {
         _ = NSApplication.shared
         let defaults = UserDefaults(suiteName: "com.agentpet.tests.idle")!
@@ -140,9 +196,11 @@ private final class Wrapped<T> {
         let anti = try #require(model.sections.first { $0.provider == "antigravity" }?.cards.first)
         #expect(anti.placeholder == nil)
         #expect(anti.freshness == .stale)
-        // 5-hour rows come before weekly. Equal ranks keep the order from the percent sort, not insertion.
-        #expect(anti.windows.prefix(2).map(\.title).sorted() == ["Claude/GPT 5-hour", "Gemini 5-hour"])
-        #expect(anti.windows.suffix(2).map(\.title).sorted() == ["Claude/GPT Weekly", "Gemini Weekly"])
+        // Exactly the data's order (5-hour rows were sent first, then weekly). No sorting in the check,
+        // so a presenter that reorders same-duration windows (e.g. by percent) fails here.
+        #expect(anti.windows.map(\.title) == ["Gemini 5-hour", "Claude/GPT 5-hour", "Gemini Weekly", "Claude/GPT Weekly"])
+        #expect(anti.windows.map(\.reading.usedPercent) == [10, 20, 40, nil])
+        #expect(anti.windows.map(\.reading.freshness) == [.fresh, .fresh, .stale, .error])
         let antiByTitle = Dictionary(uniqueKeysWithValues: anti.windows.map { ($0.title, $0.reading) })
         #expect(antiByTitle["Gemini 5-hour"]?.freshness == .fresh)
         #expect(antiByTitle["Gemini 5-hour"]?.usedPercent == 10)

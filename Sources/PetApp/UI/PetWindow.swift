@@ -128,6 +128,11 @@ final class PetSpriteView: NSView {
         layer?.addSublayer(animator.layer)
         setAccessibilityElement(true)
         setAccessibilityRole(.button)
+        updateSkinLabels()
+    }
+
+    /// Called again when a configured atlas replaces the built-in dragon.
+    func updateSkinLabels() {
         let name = animator.library.skinName ?? "AgentPet dragon"
         setAccessibilityLabel("\(name). Click for usage, drag to move.")
         toolTip = "\(name) · Click for usage"

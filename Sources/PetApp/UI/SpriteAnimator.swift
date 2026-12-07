@@ -35,7 +35,8 @@ enum PetResources {
 }
 
 /// A loaded animation frame plus a coarse alpha mask for click-through hit testing.
-struct SpriteFrame {
+/// Immutable (CGImage + bytes), so it can move from the atlas loader's queue to the main actor.
+struct SpriteFrame: @unchecked Sendable {
     static let maskSize = 64
     let image: CGImage
     let mask: [UInt8]  // maskSize x maskSize alpha, row 0 = top
@@ -94,20 +95,10 @@ struct SpriteLibrary {
     private(set) var sources: [PetAnimState: String] = [:]  // Frame origins for diagnostics.
     private(set) var skinName: String?
 
-    static func load(from resources: URL? = PetResources.resourcesDir,
-                     atlasDescriptor: URL? = PetPaths.default().root.appendingPathComponent("sprite-atlas.json")) -> SpriteLibrary {
+    /// The built-in original dragon (bundled PNGs, else in-memory placeholders). Synchronous and local:
+    /// this is what shows at launch. A configured atlas is loaded separately by `SpriteAtlasLoader`.
+    static func load(from resources: URL? = PetResources.resourcesDir) -> SpriteLibrary {
         var lib = SpriteLibrary()
-        if let atlasDescriptor, FileManager.default.fileExists(atPath: atlasDescriptor.path) {
-            do {
-                let atlas = try SpriteAtlas.load(from: atlasDescriptor)
-                lib.skinName = atlas.name
-                lib.frames = atlas.frames
-                lib.sources = atlas.frames.mapValues { "atlas(\($0.count))" }
-                return lib
-            } catch {
-                NSLog("AgentPet UI: unable to load local sprite atlas: %@", String(describing: error))
-            }
-        }
         for state in PetAnimState.allCases {
             let loaded = resources.map { loadFrames(dir: $0.appendingPathComponent("sprites/\(state.rawValue)")) } ?? []
             if loaded.isEmpty {
@@ -131,6 +122,15 @@ struct SpriteLibrary {
             out.append(SpriteFrame(image: img))
         }
         return out
+    }
+
+    /// A library made from a loaded atlas.
+    static func atlas(name: String, frames: [PetAnimState: [SpriteFrame]]) -> SpriteLibrary {
+        var lib = SpriteLibrary()
+        lib.skinName = name
+        lib.frames = frames
+        lib.sources = frames.mapValues { "atlas(\($0.count))" }
+        return lib
     }
 
     func frames(for state: PetAnimState) -> [SpriteFrame] {
@@ -173,7 +173,7 @@ final class SpriteAnimator {
     func start() {
         guard timer == nil else { return }
         let t = Timer(timeInterval: 1 / fps, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.tick() }
+            MainActor.assumeIsolated { self?.advanceFrame() }
         }
         t.tolerance = 0.2 / fps
         RunLoop.main.add(t, forMode: .common)
@@ -217,7 +217,8 @@ final class SpriteAnimator {
 
     func reload(_ library: SpriteLibrary) {
         self.library = library
-        frameIndex = 0
+        // A held sleep frame stays the (new) last sleep frame; otherwise restart the current state.
+        frameIndex = isHolding ? max(library.frames(for: state).count - 1, 0) : 0
         render()
     }
 
@@ -240,7 +241,8 @@ final class SpriteAnimator {
         render()
     }
 
-    private func tick() {
+    /// One frame step; the frame timer calls this. Internal so tests can step frames deterministically.
+    func advanceFrame() {
         let count = library.frames(for: state).count
         if frameIndex + 1 < count {
             frameIndex += 1

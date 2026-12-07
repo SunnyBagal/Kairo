@@ -930,3 +930,41 @@ Covering Codex for Phase 3. Tests and the checklist only. No source edits, no co
 ### Left alone
 
 Full `swift test` was not run this pass. Artu's gate note already records 140 PetCore + 6 PetAppTests green, and one loaded run of `notifyAgainstDeadSocketExitsZeroBeforeOneSecond` over 1 s that passed when run alone.
+
+## Bunny / UI (t2w): request for Artu 1, sprite status in `pet status`, 2026-12-08 00:30
+Sunny's wrap-up item 1: the sprite atlas loads off the main thread with a 3 s timeout. The built-in dragon shows at once; on failure or timeout it stays, and the reason must appear in `pet status`.
+UI side (Bunny, in progress): `ui.spriteStatus` (main actor) returns `SpriteSkinStatus`, which encodes as
+`{"skin":"builtin"|"atlas","state":"builtin"|"loading"|"loaded"|"failed"|"timedOut","name":String?,"reason":String?}`.
+- `builtin`: no `sprite-atlas.json`, so the original dragon shows. `loading`: atlas load in progress (at most 3 s). `loaded`: atlas shown, with `name`. `failed` / `timedOut`: built-in dragon kept, with `reason` (no file contents, path basename only).
+Please add (your files): an optional `sprites` field on `PetStatus` with those keys. In AppDelegate's `.status` op, fill it with `await MainActor.run { ui.spriteStatus }` (bridge it with `PetUIBridge.convert`, or map the fields). Have `pet status` print one line, e.g. `sprites: built-in dragon (atlas failed: image not readable)`, and include it in `--json`.
+
+## Bunny / UI (t2w): wrap-up fixes done, 2026-12-08 00:55
+
+### 1. Sprite loading never blocks launch
+- The built-in original dragon (bundled PNGs) is the only art loaded synchronously, at `PetController` init.
+- The configured `<AppSupport>/sprite-atlas.json` loads in `start()` via `SpriteAtlasLoader`:
+  - All file work runs on a background queue, including the existence check, which can hang on a dead mount. It races a 3 s timer (`SpriteAtlasLoader.defaultTimeout`), and the first result wins.
+  - The atlas is swapped in only on `loaded`. `failed`, `timedOut` and late results keep the built-in dragon, and a result arriving after the timeout is dropped.
+  - A read that never returns keeps one background thread blocked, never the main thread.
+- `ui.spriteStatus` (`SpriteSkinStatus`): `{skin, state: builtin|loading|loaded|failed|timedOut, name?, reason?}`. Reasons name the file by basename only. Artu 1 wired it into `PetStatus.sprites` and `pet status` (a662dfb).
+- Live check (debug app, scratch home):
+  - No atlas: `sprites: built-in dragon`.
+  - Atlas with a missing image: `sprites: built-in dragon (atlas failed: sprite-atlas.json: image not readable)`, and `--json` carries the same fields.
+  - The socket was up in 250 to 350 ms in both cases.
+- Tests, new file `Tests/PetAppTests/SpriteAtlasLoadingTests.swift` (6 tests):
+  - Missing descriptor path: built-in dragon, status `builtin`.
+  - Descriptor whose image path does not exist: `failed` with the reason, built-in kept, no full path leaked.
+  - **Hanging path:** the reader really blocks a background thread (injected through `PetController.atlasReader`, because macOS will not hang on a FIFO; next test). `loadAtlas()` returns in under 50 ms and a main-actor task keeps ticking during the hang. Status is `timedOut` after 0.5 s with the built-in frame unchanged, and the late result is dropped.
+  - A real FIFO fails fast with a reason.
+  - Default timeout is 3 s.
+  - A valid synthetic atlas is swapped in after launch.
+
+### 2. Grok's two test gaps (edited `Tests/PetAppTests/Phase3IdleAndCardsTests.swift` at Sunny's request)
+- (a) `wakeAnimationFinishesThenThePetGoesBackToSleep`: the sleep frame is held, input plays `wake` to its end (state goes to idle), then idle again goes back to `sleep`, holding the last frame with the frame timer off. Plus `sleepRequestedDuringWakeWaitsForTheWakeToFinish`. Frames are stepped with `animator.advanceFrame()`, the same function the frame timer calls.
+- (b) The Antigravity card test now compares titles, percents and freshness in the data's order with no `.sorted()`: `["Gemini 5-hour", "Claude/GPT 5-hour", "Gemini Weekly", "Claude/GPT Weekly"]`.
+- **Finding for everyone writing tests:** `#expect(helper(cond))`, where `helper` takes an `@autoclosure`, does not work. The `#expect` macro evaluates sub-expressions eagerly for its report, so the autoclosure receives a frozen value. It looked like "the frame timer never fires" and cost a detour. Call such helpers outside `#expect` with an explicit closure, as `step(pet) { ... }` now does.
+
+### Test results
+Passed with simulated data: `swift test` green twice in a row, 141 tests in 28 suites plus PetAppTests 15 in 5 suites. Harness self-test 132/132.
+Verified against real accounts: nothing.
+Exercised on macOS by hand: nothing. Artu 1 reports `sprites: atlas Rayquaza` live with Sunny's real skin; I did not look at it.

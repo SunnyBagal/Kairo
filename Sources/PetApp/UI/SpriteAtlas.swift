@@ -63,3 +63,102 @@ struct SpriteAtlas: Decodable {
         return (name, frames)
     }
 }
+
+
+// MARK: - Non-blocking loading (wrap-up item 1)
+
+/// What `pet status` reports about the pet's art. Encodes as
+/// {"skin":"builtin"|"atlas","state":"builtin"|"loading"|"loaded"|"failed"|"timedOut","name":..,"reason":..}.
+struct SpriteSkinStatus: Codable, Sendable, Equatable {
+    enum State: String, Codable, Sendable { case builtin, loading, loaded, failed, timedOut }
+    var skin: String
+    var state: State
+    var name: String?
+    var reason: String?
+
+    static let builtin = SpriteSkinStatus(skin: "builtin", state: .builtin, name: nil, reason: nil)
+    static let loading = SpriteSkinStatus(skin: "builtin", state: .loading, name: nil, reason: nil)
+    static func loaded(_ name: String) -> SpriteSkinStatus { .init(skin: "atlas", state: .loaded, name: name, reason: nil) }
+    static func failed(_ reason: String) -> SpriteSkinStatus { .init(skin: "builtin", state: .failed, name: nil, reason: reason) }
+    static func timedOut(_ seconds: TimeInterval) -> SpriteSkinStatus {
+        .init(skin: "builtin", state: .timedOut, name: nil,
+              reason: "sprite atlas did not load within \(Int(seconds.rounded())) s")
+    }
+
+    /// One line for `pet status`.
+    var line: String {
+        switch state {
+        case .builtin: "built-in dragon"
+        case .loading: "built-in dragon (sprite atlas loading)"
+        case .loaded: "sprite atlas \(name ?? "")"
+        case .failed, .timedOut: "built-in dragon (\(reason ?? "sprite atlas failed"))"
+        }
+    }
+}
+
+enum SpriteAtlasResult: Sendable {
+    /// No sprite-atlas.json: the built-in dragon is the configured art.
+    case notConfigured
+    case loaded(name: String, frames: [PetAnimState: [SpriteFrame]])
+    case failed(String)
+    case timedOut
+}
+
+/// Loads a configured atlas on a background queue, racing a timeout. Everything that touches the file
+/// system (even the existence check, which can hang on a dead mount or a FIFO) runs off the main thread.
+/// The first of {result, timeout} wins; a result that arrives after the timeout is dropped. A read that
+/// never returns keeps one background thread blocked; it never holds the main thread or the UI.
+enum SpriteAtlasLoader {
+    static let defaultTimeout: TimeInterval = 3
+
+    /// `read` is the blocking file work (default `loadNow`); tests inject a reader that hangs.
+    static func load(descriptor: URL, timeout: TimeInterval = defaultTimeout,
+                     read: @escaping @Sendable (URL) -> SpriteAtlasResult = SpriteAtlasLoader.loadNow) async -> SpriteAtlasResult {
+        await withCheckedContinuation { (cont: CheckedContinuation<SpriteAtlasResult, Never>) in
+            let once = ResumeOnce(cont)
+            DispatchQueue.global(qos: .userInitiated).async {
+                once.resume(read(descriptor))
+            }
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
+                once.resume(.timedOut)
+            }
+        }
+    }
+
+    /// Blocking; only ever called on a background queue.
+    @Sendable static func loadNow(_ descriptor: URL) -> SpriteAtlasResult {
+        guard FileManager.default.fileExists(atPath: descriptor.path) else { return .notConfigured }
+        do {
+            let atlas = try SpriteAtlas.load(from: descriptor)
+            return .loaded(name: atlas.name, frames: atlas.frames)
+        } catch {
+            return .failed(reason(error, descriptor: descriptor))
+        }
+    }
+
+    /// Short and safe for `pet status`: file basenames only, never contents or full paths.
+    static func reason(_ error: Error, descriptor: URL) -> String {
+        let file = descriptor.lastPathComponent
+        switch error {
+        case SpriteAtlas.LoadError.invalidGrid: return "\(file): invalid grid or name"
+        case SpriteAtlas.LoadError.unreadableImage: return "\(file): image not readable"
+        case SpriteAtlas.LoadError.invalidAnimation(let s): return "\(file): animation '\(s)' is invalid"
+        case is DecodingError: return "\(file): not a valid sprite atlas description"
+        default:
+            let ns = error as NSError
+            if ns.domain == NSCocoaErrorDomain && ns.code == NSFileReadNoPermissionError { return "\(file): no permission to read" }
+            return "\(file): could not be read"
+        }
+    }
+}
+
+/// Resumes a continuation exactly once from whichever queue gets there first.
+private final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cont: CheckedContinuation<SpriteAtlasResult, Never>?
+    init(_ c: CheckedContinuation<SpriteAtlasResult, Never>) { cont = c }
+    func resume(_ r: SpriteAtlasResult) {
+        lock.lock(); let c = cont; cont = nil; lock.unlock()
+        c?.resume(returning: r)
+    }
+}

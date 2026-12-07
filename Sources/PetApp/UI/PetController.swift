@@ -9,6 +9,7 @@
 // Everything here runs on the main actor. show(event:) is cheap and bounded, so a burst of events
 // (e.g. 50 `pet notify` in 2 s) only appends to a capped list and coalesces into one layout pass.
 import AppKit
+import PetCore
 
 @MainActor
 final class PetController {
@@ -29,7 +30,19 @@ final class PetController {
     /// Called from the context menu. Default terminates the app.
     var onQuit: () -> Void = { NSApp.terminate(nil) }
 
-    init(library: SpriteLibrary = .load(), sound: SoundPlayer = SoundPlayer(), defaults: UserDefaults = .standard) {
+    /// `<AppSupport>/sprite-atlas.json` (personal skin). Loaded off the main thread after start().
+    let atlasDescriptor: URL?
+    var atlasTimeout: TimeInterval = SpriteAtlasLoader.defaultTimeout
+    /// Blocking atlas read, run off the main thread. Injectable so tests can simulate a hung volume.
+    var atlasReader: @Sendable (URL) -> SpriteAtlasResult = SpriteAtlasLoader.loadNow
+    /// What `pet status` shows about the art (wrap-up item 1).
+    private(set) var spriteStatus: SpriteSkinStatus = .builtin
+    var onSpriteStatusChange: ((SpriteSkinStatus) -> Void)?
+    private var atlasTask: Task<Void, Never>?
+
+    init(library: SpriteLibrary = .load(), sound: SoundPlayer = SoundPlayer(), defaults: UserDefaults = .standard,
+         atlasDescriptor: URL? = PetPaths.default().root.appendingPathComponent("sprite-atlas.json")) {
+        self.atlasDescriptor = atlasDescriptor
         panelModel = UsagePanelModel(defaults: defaults)
         animator = SpriteAnimator(library: library, fps: 8)
         petWindow = PetWindow(animator: animator, defaults: defaults)
@@ -73,6 +86,7 @@ final class PetController {
         bubbleWindow.prewarm()
         animator.start()
         idle.start()
+        loadAtlas()
         let sources = animator.library.sources.map { "\($0.key.rawValue)=\($0.value)" }.sorted().joined(separator: " ")
         let art = animator.library.skinName ?? PetResources.resourcesDir?.lastPathComponent ?? "none"
         NSLog("AgentPet UI: resources %@; sprites %@; alert sound %@", art, sources, sound.soundName)
@@ -119,6 +133,46 @@ final class PetController {
     func updateUsage(_ readings: [PetUsageReading], threshold: Double, lastRefresh: Date?) {
         panelModel.update(readings: readings, threshold: threshold, lastRefresh: lastRefresh)
         if panelWindow.isVisible { refitPanelSoon() }
+    }
+
+    // MARK: Sprite atlas (never blocks launch)
+
+    /// The built-in dragon is already showing. Load the configured atlas in the background and swap
+    /// only if it loads within `atlasTimeout`; otherwise keep the built-in dragon and record why.
+    func loadAtlas() {
+        guard atlasTask == nil, let descriptor = atlasDescriptor else { return }
+        setSpriteStatus(.loading)
+        let timeout = atlasTimeout, reader = atlasReader
+        atlasTask = Task { @MainActor [weak self] in
+            let result = await SpriteAtlasLoader.load(descriptor: descriptor, timeout: timeout, read: reader)
+            self?.applyAtlas(result)
+        }
+    }
+
+    /// Waits for the background atlas load (tests).
+    func atlasLoadFinished() async { await atlasTask?.value }
+
+    private func applyAtlas(_ result: SpriteAtlasResult) {
+        switch result {
+        case .notConfigured:
+            setSpriteStatus(.builtin)
+        case .loaded(let name, let frames):
+            animator.reload(.atlas(name: name, frames: frames))
+            petWindow.spriteView.updateSkinLabels()
+            layoutBubbles()
+            setSpriteStatus(.loaded(name))
+        case .failed(let reason):
+            setSpriteStatus(.failed(reason))
+        case .timedOut:
+            setSpriteStatus(.timedOut(atlasTimeout))
+        }
+        NSLog("AgentPet UI: sprites: %@", spriteStatus.line)
+    }
+
+    private func setSpriteStatus(_ s: SpriteSkinStatus) {
+        guard spriteStatus != s else { return }
+        spriteStatus = s
+        onSpriteStatusChange?(s)
     }
 
     // MARK: Phase 3
