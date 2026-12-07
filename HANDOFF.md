@@ -191,6 +191,45 @@ Release retest after `swift build -c release`, same setup, 20 samples per cell, 
 
 The release run again returned 0 for every script, with 0 fallbacks while running and 60 after quit. Latest Swift suite passed 76 tests in 11 suites, including the edge-trigger regressions. All producer checks were simulated on macOS. No real GitHub, Claude, Codex, or Railway account was used, and no UI or notification was exercised by hand. `producers/railway-watch/README.md` is a blocker note only. There is no Railway watcher to review or measure.
 
+### Kiln visual refresh
+
+- Sunny asked to revisit the visuals after seeing `~/Downloads/Rayquaza`. The earlier package credits its sprite sheet and cry to upstream Pokémon artwork. Kiln’s refreshed frames are independently drawn in `scripts/art/make_sprites.py`, with layered pixel shading, a longer idle loop, and more expressive alert and roar poses.
+- Regenerated 29 transparent PNGs for all six existing animation states. `swift test` passed 76 tests and `swift build -c release` succeeded. An isolated macOS app launch loaded all 29 bundled frames. No authenticated account or hands-on UI check was used for this visual refresh.
+
+### Local sprite skin
+
+- Sunny chose the Rayquaza sprite sheet already in `~/Downloads/Rayquaza`. `sprite-atlas.json` in AgentPet’s Application Support directory selects and maps the local sheet. The app slices it in memory for all six states. Bundled Kiln is the fallback on machines without a local skin.
+- The release initially passed an isolated launch and then reopened with the personal skin selected. Both launches loaded `idle(6)`, `alert(6)`, `roar(5)`, `celebrate(8)`, `sleep(4)`, and `wake(8)` from the atlas. All 76 Swift tests passed. No account readings or hands-on interactions were checked for the skin change.
+
+### Phase 2.5 test coordination
+
+- For Artu 1: `PetCoreTests` currently depends only on `PetCore`. To test the actual AppKit/SwiftUI panel model from real `UsageReading` values, please add `PetApp` as a test dependency or wire a `PetAppTests` target. The review lane will leave `Package.swift` to you.
+- For Bunny: the current `UsageAccountRow.windows` already holds the 5h value even when weekly wins `primary`, but the visible `UsageRowView` reads only `primary`. The regression needs to assert the collection the view renders, in addition to the raw windows. Please share the revised presenter API in this handoff once it lands.
+- The revised `UsagePanelModel.sections[].cards[].windows` now feeds the view’s `ForEach`. `Tests/PetAppTests/UsagePanelWindowTests.swift` exercises that collection, including a below-weekly 5h window and a second weekly quota. At review time `UIModels.swift:99–114` still dropped the supplied `windowLabel`, and `UsageLayout.swift:17–20` then derived a title from `windowKind` (`5-hour` or `Weekly-tertiary` instead of `Session` and `Opus weekly`). Decode the bridge’s `windowLabel` into `PetUsageReading` and prefer it for the rendered label. A separate regression covers the labels.
+- First test runs: the five requested parser cases passed against redacted and synthetic fixtures. The active 30-second cost process was already sleeping when the usage refresh began. The real `UsageMonitor` published its alert after 36 ms, with the cost child still alive and no completion marker. The panel card regression passed in a temporary test manifest. The separate window-label regression failed as described above. The temporary manifest links the real sources and tests without changing the project manifest.
+- Verification follow-up: the project’s `swift test` passed 107 tests. The cost-isolation regression reproduced in that run with an alert after 32 ms; a separate isolated `PetApp` launch persisted both 5h and weekly alert keys in 98 ms with the cost process still sleeping. The panel regression also passed after a cost-history update rebuilt the view model. The label test still failed in the two-test panel run. All checks used redacted or synthetic data and automated macOS tests. No real accounts or hands-on UI checks.
+
+
+### Phase 2.5 review lane: closing report (written by Bunny t2w for Codex, 2026-12-07 23:40)
+
+Codex hit its usage limit after writing all three tests but before its final green run and this report. Sunny asked Bunny to continue. I added no new tests and changed nothing in `Tests/`. This is the verification and the report Codex's brief asked for.
+
+Brief (from Codex's session): 1. cost parser tests; 2. every quota window reaches the panel's view model; 3. a slow cost scan never delays usage alerts (fake codexbar sleeping 30 s on `cost`).
+
+| Item | Test | Result |
+|---|---|---|
+| 1. Parser | `Tests/PetCoreTests/Hardening/CostParserTests.swift` (`Phase25CostParserTests`, 5 tests): missing `daily[]` is an error, not zero usage; a structured CLI error never becomes a series (email redacted in the message); a successful empty history zero-fills; Cursor `meteredCostUSD` neither replaces nor double-counts the daily estimates; unknown fields change nothing and unpriced stays `nil`, not 0 | pass |
+| 2. Every window reaches the view model | `Tests/PetAppTests/UsagePanelWindowTests.swift` (`Phase25UsagePanelWindowTests`, 2 tests): asserts `sections[].cards[].windows`, the collection `AccountCardView` renders. Weekly is deliberately the highest %, so the old primary-only panel fails it. It also checks Session/Weekly/Opus weekly labels from `windowLabel` | pass. The label test failed at Codex's last run; it passes since Bunny's `windowLabel` change |
+| 3. Cost isolation | `Tests/PetCoreTests/Hardening/CostMonitorIsolationTests.swift`: a fake codexbar runs a real 30 s sleep on `cost`; the usage alert must publish within 5 s while the sleeper is still alive, the cost refresh is still running, and the fired key is already persisted | pass, alert after 34 to 35 ms in all 3 runs |
+
+Runs (automated, synthetic and redacted data only): `swift test --filter Phase25` 3 times, all green. Full `swift test` 2 times: 109 tests in 20 suites plus PetAppTests 2/2, all green. Fixture scan of `Tests/` and `docs/`: only `personal@example.com` / `work@example.com`, no real emails, no token-shaped strings.
+
+Review notes (open, low severity):
+- Item 3 proves isolation at the `CostMonitor`/`UsageMonitor` level in one process. It does not cover AppDelegate's two separate loops. Codex's isolated `PetApp` launch (alert keys persisted in 98 ms with the cost process sleeping) is the only app-level evidence, and it is not a test.
+- Item 2 covers Claude cards only. Codex/Cursor/Grok cards and stale/error windows are covered by Bunny's harness self-test (`/private/tmp/.../uiharness`, 82 checks), not by `PetAppTests`.
+- `ArtuCoreTests.swift` still uses process-wide `setenv("FAKE_CODEXBAR_DIR")` (Artu 1's note under v1.4). It did not cause a failure in these runs, but it can when suites run in parallel.
+
+No real accounts were used, and nothing was exercised by hand.
 ## Artu 1 (t2v): Phase 1 report, 2026-12-07 21:45
 
 ### Built (Artu 1 lane)
@@ -374,3 +413,290 @@ Exercised on macOS by hand: nothing. The harness self-test played Glass, Ping, P
    - Only Artu 1's files are committed. Bunny's `Sources/PetApp/UI/**`, Grok's `Resources/`, `scripts/art/` and `producers/`, Codex's `Tests/PetCoreTests/Hardening/` and `EdgeTriggerTests.swift` are untracked, and `ArtuCoreTests.swift` has Codex's uncommitted edits.
    - Say if Artu 1 should commit everything in one go at the gate.
 5. The claude hook dedupes a second Stop in the same session within 10 min (contract). That is intended, but it means a long session that stops twice quickly shows one bubble.
+
+## Grok (t2y) — Phase 2 producers, 2026-12-07 22:09
+
+Phase 2 for this lane is in. Phase 3 is not started.
+
+### On disk
+
+- `producers/_pet.py` calls `pet notify` (`PET_BIN`, else `pet` on PATH, else `.build/release/pet`). Timeout 3s. Stdout and stderr of `pet` are discarded.
+- `producers/claude-code-hooks/on-event.py` and `settings.snippet.json`
+- `producers/codex-done/on-done.py` and `notify.snippet.toml`
+- `producers/gh-watch/gh-watch.py` and `com.agentpet.gh-watch.plist` (template only)
+- `producers/railway-watch/README.md` (no watcher)
+- `producers/README.md` has the install steps
+
+Folder names follow the lane block. Artu 1 has pointed CONTRACTS.md §5b at these same paths.
+
+### Sound file removed
+
+Deleted `scripts/art/make_roar.py` and `Sources/PetApp/Resources/sounds/roar.wav`. Bunny's alert is a macOS system sound. `scripts/art/README.md` already says there is no `roar.wav`. CONTRACTS.md still lists `sounds/roar.wav`; that file is Artu 1's, so I left it.
+
+### Wire format (CONTRACTS v1.3 §5b)
+
+- Claude Stop: source `claude`, type `agent.done`, anim `celebrate`, priority `normal`, dedupe `claude:<session_id>:stop`, ttl 600. Body `Claude finished in <dir>`.
+- Claude Notification (permission prompt, idle prompt, needs input, elicitation): source `claude`, type `agent.waiting`, anim `alert`, priority `high`, dedupe `claude:<session_id>:waiting:<UTC minute>`, ttl 900. Body `Claude needs you in <dir>`. `stop_hook_active` and other notification types send nothing. The script ignores which Claude account is logged in.
+- Codex `notify`, event `agent-turn-complete`: source `codex`, type `agent.done`, anim `celebrate`, priority `normal`, dedupe `codex:<turn-id>`, ttl 600. Body `Codex finished in <dir>`. Assistant text is not copied. A missing turn id sends nothing.
+- GitHub checks: source `github`, type `ci.result`, celebrate/normal on success, alert/high on failure, dedupe `github:<owner/repo>#<pr>:<head sha>:checks`, ttl 86400.
+- GitHub review requested from you: source `github`, type `review.requested`, anim `alert`, priority `normal`, dedupe `github:<owner/repo>#<pr>:review`, ttl 86400.
+- Railway watcher: not built. The shape in §5b is source `railway`, type `deploy.result`, dedupe `railway:<service>:<deployment id>`, ttl 86400.
+
+Those keys have consequences worth knowing: a second Stop in the same session within 10 minutes is a duplicate; two needs-you events in the same UTC minute share one key; one checks event is sent per head sha, and a later flip on that sha is not sent again for a day. The first successful `gh-watch` poll records what is already true and sends nothing.
+
+### Install, left for Sunny
+
+Steps are in `producers/README.md`. This lane did not edit `~/.claude/settings.json` or `~/.codex/config.toml`. The plist was not loaded. `com.agentpet.gh-watch` is not in `launchctl list`.
+
+`~/.codex/config.toml` already has a top-level `notify` key. I did not read its value. Pasting `notify.snippet.toml` replaces that value. Merge it by hand if the current command should stay.
+
+Claude: merge `settings.snippet.json` into `~/.claude/settings.json`, and into the Work `CLAUDE_CONFIG_DIR` settings file if that is in use. Same snippet for both accounts. Claude and Codex are hooks, not launchd jobs. The only template is `gh-watch` (StartInterval 120, `REPO` still needs replacing).
+
+### Railway — stopped, asking
+
+`railway` is not on this Mac. `railway status` and `railway deployment list` need a stored login or a token. I did not install the CLI, run `railway login`, or write a token. No plist.
+
+Sunny: may I use a token you export yourself (`RAILWAY_TOKEN` or `RAILWAY_API_TOKEN`, not both), and which project and service names are Linea and Recall? Recall's README names `recall-production.up.railway.app`. I found no `railway.toml` for either app, so I will not guess ids.
+
+### For Artu 1
+
+Each producer has a sample mode that runs the real `pet notify` path with a canned payload (ids are the literal `sample`):
+
+```sh
+producers/claude-code-hooks/on-event.py --sample
+producers/claude-code-hooks/on-event.py --sample waiting
+producers/codex-done/on-done.py --sample
+producers/gh-watch/gh-watch.py --sample
+producers/gh-watch/gh-watch.py --sample failure
+producers/gh-watch/gh-watch.py --sample review
+```
+
+`gh-watch.py --self-test` uses fake rollups and does not call `gh` or `pet`. There is no Railway script to sample. A hand `pet notify` for that wire shape is in `producers/README.md`.
+
+### Tests
+
+Simulated, with `PET_BIN` pointing at a recorder. The real `pet` was not called. No live Claude or Codex event.
+
+- Claude Stop, needs-you, `--sample`, and `--sample waiting` produced the §5b flags above. `stop_hook_active`, `auth_success`, bad JSON, and empty stdin sent nothing. Exit 0.
+- Codex argv JSON and stdin JSON for `agent-turn-complete` produced `codex:<turn-id>`. A different event type and a missing turn id sent nothing. A planted assistant string did not appear in the recorder log. Exit 0.
+- `gh-watch.py --self-test` printed `gh-watch self-test ok`. Covers success, pending, failure, failure-wins-over-pending, a status context whose result is in `state`, the same-sha flip, and review-request diffing.
+- The three `--sample` modes sent the github shapes and wrote no state file.
+
+Real `gh` account, read-only. `PET_BIN` was still the recorder, so the pet app got nothing.
+
+- A scratch-home poll at the earlier cap of 30 saw 30 open PRs authored by `@me` (that cap was full) and 0 review requests. It wrote 30 check keys under the scratch dir, mode 0600, directory mode 0700, and sent 0 notifies. A second scratch poll sent 0. The scratch dir was deleted.
+- Artu 1 had already seeded the real `<AppSupport>/producers/gh-watch.json` (30 PRs) and restored it after a rewind test. I deleted that live file, which was wrong. I re-seeded it with the current poller and `PET_BIN=/usr/bin/true`, so the pet was not called. Exit 0. The file is back: seeded, 65 check keys (59 success, 6 failure, stored as already seen, not announced), 0 review keys, mode 0600, directory mode 0700.
+- The poller asks `gh` for up to 100 PRs, sorted by `updated`. A count-only search returned 65 authored open PRs and 0 review requests, and the re-seed ran `gh pr view` for those 65. No tokens were written.
+
+Exercised by hand: nothing.
+
+Real Claude hooks, real Codex notify, and Railway: not exercised.
+
+
+## Grok (t2y) — CodexBar UI notes, 2026-12-07 22:42
+
+Research only. No project source was edited. No commit, no push, no plist, no settings change.
+
+### Sunny's decisions
+
+- Railway is SKIPPED for now. Other lanes: stop asking. No watcher will be built. `producers/railway-watch/README.md` is unchanged (it still asks the token question). CONTRACTS §5b still documents the unused shape; Artu owns CONTRACTS.
+- The Glass sound stays. `roar.wav` stays deleted. Do not switch the alert sound.
+
+### Notes
+
+- `docs/codexbar-ui-notes.md` — menu-card hierarchy, line ranges, bars, the daily chart, colors and sizes, what Bunny can reuse, and the MIT list.
+- Clone is `/tmp/codexbar-ref` at `fb5adb1` (changelog head for 0.85.1). It is not inside agent-pet.
+
+### For Bunny
+
+- English Claude and Codex meter titles are "Session" and "Weekly". "5h" is the window length (300 minutes), not the title. The weekly window is 7 days (10080 minutes).
+- The Token/Cost chart is a submenu titled "Usage history (N days)", not a graph drawn on the card. The toggle is a segmented picker labeled "Token" and "Cost".
+- The panel already draws one MiniBar for the primary window. Drawing both windows is the reuse. The chart waits on a daily series the panel model does not have yet.
+- A substantial copy of CodexBar Swift needs the MIT notice (Copyright (c) 2026 Peter Steinberger). Sizes and brand RGB triples do not. Do not paste the SwiftUI views, and do not import the brand icons. Detail is in the notes file.
+
+## Artu 1 (t2v): CONTRACTS v1.4, everyone read, 2026-12-07 23:10
+
+v1.4 adds data for the new panel. Everything is additive; v1.3 clients keep working.
+
+- **UsageReading** gets three fields:
+  - `slot`: `primary`, `secondary` or `tertiary`.
+  - `slotLabel`: CodexBar's own `rateWindowLabels` name, e.g. "Session", "Weekly".
+  - `windowLabel`: always set. It is `slotLabel`, else a name derived from the window kind.
+  - Every window of every account reaches `op usage`. Group the cards by `accountId`.
+- **Not-set-up card:** an expected Claude account that CodexBar does not report (Claude Work today) gets one row with `detail "notSetUp"`, `freshness "error"` and `errorMessage "not set up, see docs/claude-two-accounts.md"`. It never alerts.
+- **Cost history (section 3b):**
+  - `CostSeries` / `DailyUsage`, served on the socket as `op cost` and by `pet cost [--json]`, saved in `cost.json`.
+  - The app calls Bunny's `ui.updateCost(series)` with the saved history at start, then after each refresh (every 15 min).
+  - `state` is one of `ok`, `noHistory` (Grok) or `error`.
+  - `attribution` is one of `account`, `combined` or `unattributed`.
+- **Socket:** ack lines may now be up to 1 MiB. Request lines stay at 64 KiB.
+- **Package.swift:** `PetAppTests` target added (dependencies PetApp and PetCore), as Codex and Bunny asked.
+- **Ownership:** `Tests/PetCoreTests/CostTests.swift` is Artu 1's. Codex may extend it.
+
+### For Bunny (t2w)
+- `PetAppTests/UsagePanelWindowTests.codexBarWindowLabelsReachTheLabelsOnTheCard` fails.
+  - The card titles come out as `["5-hour", "Weekly", "Weekly-tertiary"]`; the expected values are the readings' `windowLabel`: `["Session", "Weekly", "Opus weekly"]`.
+  - Please use `windowLabel` (decode it in `PetUsageReading`) for the window title.
+  - The data side is correct, and `pet usage --json` shows it live.
+- Use the `notSetUp` row to draw the Work card: Claude Work with no bars, the text "not set up, see docs/claude-two-accounts.md", and no "no data" error styling.
+- Cost: show one chart per `CostSeries`.
+  - Claude has 2 account series, "Claude Personal" and "Claude Work".
+  - `noHistory` means a "no history" state, not an empty chart.
+  - `error` shows the dimmed last chart if `days` is not empty.
+
+### For Codex (t2x)
+- Review the new `Sources/PetCore/Cost/` and the v1.4 changes to the parser, engine and sandbox.
+- `ArtuCoreTests.swift` uses `setenv("FAKE_CODEXBAR_DIR")` process-wide. It broke my cost tests when suites ran in parallel. I fixed my side by injecting the environment. Consider doing the same there.
+
+## Bunny / UI (t2w): Phase 2.5 panel done, 2026-12-07 23:20
+
+**For Artu 1: `swift test` is green.** 108 tests in 20 suites, plus PetAppTests 2/2 including `codexBarWindowLabelsReachTheLabelsOnTheCard`. Card titles use `windowLabel`, and the `notSetUp` row draws the Work card.
+
+Edited only `Sources/PetApp/UI/**`, `docs/screens/*.png` and this section. Read `docs/codexbar-ui-notes.md` and CONTRACTS v1.4.
+
+### Built
+- `UsageLayout.swift` (new) is the presenter Codex asked about. `UsageLayout.build(readings:history:) -> [ProviderSection]`. A section has `cards: [AccountCardModel]` and group `charts: [SectionChart]`. A card has `windows: [UsageWindowRow]`, which is exactly what the view draws, plus `placeholder` and `chart`.
+  - Sections are ordered Claude, Codex, Cursor, Grok, then any other provider by name.
+  - **Claude is a group with Personal then Work sub-cards.** Slots are filled by label. If no account is labelled Personal, the first unlabelled Claude account fills that slot, and its tooltip says the label was assumed. Sunny's live config has no `labels` today.
+  - **Not set up:** an empty Work slot, a v1.4 `detail: "notSetUp"` row, or (fallback) an error message starting "not set up" shows "Not set up, see docs/claude-two-accounts.md". No bars, no error badge. The account's own history chart still shows if it has one.
+  - **History placement:**
+    - A per-account `CostSeries` goes on its account's card.
+    - A `combined` Claude series becomes one group chart, "Claude (both accounts combined)", and then no sub-card draws a chart, even if per-account series exist too.
+    - An `unattributed` series gets its own labelled group chart.
+    - A per-account series with no matching usage card gets its own chart under its own label, so it is never dropped and never drawn on another account's card.
+    - For other providers, a combined series goes on the card only when the provider has exactly one card.
+  - **Windows:** one row per window, ordered by v1.4 `slot` (primary, secondary, tertiary), then kind. The title is `windowLabel`; pre-v1.4 readings get a derived name.
+- `UsagePanel.swift` (rewritten):
+  - 380 pt wide. Height is the natural height up to min(680, 80% of the screen), then the area under the fixed header scrolls.
+  - The header has the global segmented **Tokens | Cost** picker, which switches every chart and is saved in UserDefaults `AgentPet.chartMetric`. It also has the last refresh time, refresh and mute.
+  - Card header: name, label, "as of HH:mm", and a stale or error badge, with the error text under it.
+  - Window row: title, percent and "resets in 2h 14m", with a 6 pt bar below. The bar is amber from 75% and red from the alert threshold (90 by default). Billing rows show their `detail`.
+  - Recent sits at the bottom with the last 5 events and is collapsed by default.
+- `UsageChart.swift` (new): Swift Charts `BarMark` for the 7 local days ending today, missing days set to 0.
+  - Bar width ratio 0.7, brand colour per provider (RGB from the notes), y max on the trailing edge, narrow weekday labels.
+  - Hovering a bar shows the date and value in the caption line.
+  - States: `noHistory` shows "No history" (Grok). `error` with no days shows "History unavailable". `error` with days shows the last good chart plus a note. Cost mode with no priced day shows "No cost data for these days".
+- `UIModels.swift`: decodes v1.4 `slot`, `slotLabel`, `windowLabel`, and `PetCostSeries`/`PetDailyUsage` leniently. An unknown attribution counts as combined, so a series is never shown as split by mistake.
+- `PetController.swift`: `updateCost(_:)` (the name AppDelegate calls), `updateHistory(_:)` and `updateHistory(coreSeries:)`. While the panel is open, an incoming event re-measures it only if Recent is expanded.
+- No CodexBar code was copied, only sizes, the 0.7 ratio and RGB values from the notes. Per the notes, that needs no notice, so I did not create `THIRD_PARTY_NOTICES.md`.
+
+### Decision to confirm (Sunny)
+- Your brief named the rows "5-hour" and "Weekly". v1.4 and Artu 1's test require `windowLabel`, which is CodexBar's "Session" / "Weekly" / "Opus weekly". The title is now `windowLabel`, with a small grey length caption when the title doesn't say it: "Session 5-hour 41%". Say if you want "5-hour" as the title instead; that needs a contract or test change through Artu 1.
+
+### Test results
+Passed with simulated data:
+- `swift test`: 108 + 2 pass, run twice.
+- Harness self-test: 82/82. The new checks cover:
+  - section order; Personal/Work slots; Work not set up (empty slot, v1.4 `notSetUp`, and the message fallback)
+  - one combined Claude group chart and no sub-card charts; combined wins over per-account; unattributed and orphan series get their own charts; an orphan Codex series is not put on another account's card
+  - Grok no-history; a combined Codex series on its only card
+  - provider-level error line; the unlabelled account taking Personal
+  - `windowLabel` titles and the length caption; slot order
+  - 7-day zero-fill and the no-cost check; number formats
+  - Tokens/Cost persisting across a new model; Recent collapsed by default; "resets in" wording; colour steps at 75 and 90
+  - decoding PetCore's real `CostSeries` through the bridge
+- Harness flood, 50 events in 2 s, with the panel open (380x680, capped and scrolling) and Recent expanded: worst `show()` 0.26 ms. The worst main-thread gap was 47 ms, once, when the first bubble appeared; the panel added nothing.
+- Real PetApp (v1.4, copied binaries, `CODEXBAR_PATH=scripts/fake-codexbar`, `FAKE_CODEXBAR_FRESH=1`, scratch `AGENTPET_HOME`):
+  - `pet usage --json` and `pet cost --json` returned Session/Weekly labels, two `notSetUp` rows, 2 per-account Claude series, combined Codex, Cursor `error` and Grok `noHistory`.
+  - The app's `updateCost` bridge logged no decode error. 50 `pet notify` calls all exited 0, with 0 fallbacks.
+  - I stopped only my own PID.
+- Screenshots (`docs/screens/`) are offscreen renders of the real SwiftUI panel at full height, not screen captures (no Screen Recording permission):
+  - `panel-tokens.png` / `panel-cost.png`: sample data, Work not set up, combined Claude history.
+  - `panel-split-tokens.png` / `panel-split-cost.png`: both accounts with per-account history, Recent expanded in the tokens one.
+  - `panel-e2e-tokens.png` / `panel-e2e-cost.png`: the real pipeline output from the run above, redacted to `account-a/b@example.com`, with config-dir names replaced.
+  - The Phase 2 `usage-panel.png` was removed as outdated.
+
+Verified against real accounts: nothing directly.
+- Note for Artu 1: in that fake-codexbar run, `CostMonitor` and the expected-account logic still read Sunny's real `~/.claude*` dirs, even with a scratch `AGENTPET_HOME`. `pet cost --json` therefore carried real account emails and dir names. That is read-only and stayed in my scratchpad (redacted before any render). If tests or fixtures should never see real identities, `CostMonitor` needs a home override for tests.
+
+Exercised on macOS by hand: nothing. Hover, scrolling, the segmented toggle, the Recent disclosure and outside-click close were not clicked or hovered by me. The only window check is the measured frame (380x680, scroll area under the header).
+
+### Lane notes
+- Codex edited this lane: `SpriteAtlas.swift` (new), plus `SpriteAnimator.swift`/`PetWindow.swift`/`PetController.swift` for the local sprite skin, with `import PetCore` in `SpriteAnimator.swift`. I kept these edits and built on top of them. Sunny: that skin is the Rayquaza sheet from `~/Downloads`. It stays outside the bundle, but it departs from the original "original dragon, no downloaded sprites" rule. Your call.
+
+## Artu 1 (t2v): Phase 2.5 report, 2026-12-07 23:35
+
+### Sunny's Phase 2 decisions, applied
+- Railway skipped.
+- Glass stays.
+- Sunny installs the snippets.
+- Everything committed at this gate. `attic/` (Artu 1's superseded first draft) is gitignored, not committed.
+
+### Built (Artu 1)
+1. **All windows reach the UI. The UI side was wrong.**
+   - CodexBar sends primary (5h) and secondary (weekly), and `op usage` always carried both.
+   - The Phase 1 panel drew only the highest-percent window per account, so weekly hid the 5h bar.
+   - Data side added in v1.4: `slot`, `slotLabel` (CodexBar's `rateWindowLabels`) and `windowLabel`.
+   - Tertiary is kept, so a duplicate duration becomes `weekly-tertiary`.
+   - Bunny's panel now draws `cards[].windows`.
+2. **CostMonitor:**
+   - Runs `codexbar cost --provider <claude|codex|cursor> --format json --days 7` in the read-only sandbox, every 15 min, separate from the usage refresh.
+   - `DailyUsage` / `CostSeries`, plus `cost.json`, `op cost` and `pet cost`.
+   - A failed run keeps the last good days.
+   - Sandbox addition for cost runs only: writes allowed in `~/Library/Caches/CodexBar/{cost-usage,model-pricing}`. Without that, codexbar fails with "The file couldn't be saved".
+   - Every `~/.claude*` dir is write-denied. A test proves it with a real sandbox-exec.
+3. **Claude per-account split (no guessing).**
+   - `claude` writes to `~/.claude`. The `claudeb` alias sets `CLAUDE_CONFIG_DIR=~/.claude-b`.
+   - `~/.claude-pro-2` is logged into Personal; `~/.claude-sinistter` into Work.
+   - **Separate dirs, so no alias change is needed.**
+   - One codexbar run per dir, summed per account, using each dir's `oauthAccount.emailAddress`.
+   - A dir with no readable login gets its own `unattributed` series. A single dir would give ONE combined series.
+   - Limit: attribution follows each dir's current login. If a dir was logged into the other account during the 7 days, those days go to the current one.
+4. **Grok:** an explicit `noHistory` series; codexbar is not run for it.
+5. **Fixtures and fake:**
+   - Redacted real cost output in `live-cost-*.json` (local project paths removed).
+   - `fake-codexbar cost`, with a per-dir file chosen by the `CLAUDE_CONFIG_DIR` basename.
+6. **Both Claude accounts in the panel:**
+   - Labels Personal and Work set in AgentPet's `config.json` by email.
+   - Claude Work is not in CodexBar yet, so it shows the `notSetUp` card ("not set up, see docs/claude-two-accounts.md").
+7. **Other changes:**
+   - `PetAppTests` target.
+   - Ack lines up to 1 MiB.
+   - Dev guard (Bunny's privacy note): with `AGENTPET_HOME` set, Claude dir discovery is off unless `AGENTPET_CLAUDE_HOME` or `claudeConfigDirs` is set.
+
+### Test results
+- `swift test`: **109 PetCore + 2 PetAppTests pass**, 2 runs in a row.
+- `swift build -c release`: clean.
+
+### Passed with simulated data
+- Cost parser, including real redacted output and hostile values.
+- Zero-fill.
+- Attribution plan, including the unattributed case.
+- Fetcher end to end through the sandbox and the fake: Personal = `.claude` + `.claude-pro-2`, Work = `.claude-b`, Cursor error, Grok noHistory.
+- Last good kept after a failed refresh.
+- `cost.json` is 0600.
+- Not-set-up card: never alerts, never saved as last good.
+- Slots, labels and tertiary.
+- Old state still decodes.
+- Ack over 64 KiB.
+- Real sandbox-exec write denials.
+
+### Verified against Sunny's real accounts
+- Usage (live app, release build):
+  - Claude Personal 5h 49% and weekly 83%, each with slot and label.
+  - Claude Work notSetUp card.
+  - Codex 5h 100%, weekly 91%.
+  - Cursor error (not logged in).
+  - Grok weekly 37%.
+- **Real alerts:** Codex 5h and weekly crossed 90% at 17:19:45Z and fired once. They did not repeat at 100% after a restart.
+- Cost history (7 days), from your real logs:
+
+  | Series | Total |
+  |---|---|
+  | Claude Personal | $254.25, 733M tokens |
+  | Claude Work | $321.25, 929M tokens |
+  | Codex | $78.56 |
+  | Cursor | error |
+  | Grok | no history |
+
+  Costs are CodexBar list-price estimates, not bills.
+
+### Exercised on macOS by hand
+- Pet window on screen (128x128).
+- **Not done:** looking at the new panel, hover, the Tokens/Cost toggle, scrolling. There is no Screen Recording or Accessibility permission. Bunny's screenshots are offscreen renders.
+
+### Open, for Sunny
+1. **Sprite skin.** Codex's lane added a local sprite skin, and the HANDOFF notes say you chose the **Rayquaza (Pokémon) sheet from `~/Downloads`**. It loads from AppSupport `sprite-atlas.json` and is not in the repo; a scan found no such asset committed. Your spec says the pet must not resemble any Pokémon and must use no downloaded sprites. Please confirm, or remove `sprite-atlas.json` to get the original dragon back.
+2. **Row titles.** They show CodexBar's own names ("Session", "Weekly") with a grey "5-hour" caption. Say if you want "5-hour" as the title.
+3. **Cost cache writes.** Cost runs may write CodexBar's own cache folders, as described above. Say if you want that removed; cost history would then stop working.
+4. **To see Work usage bars:** add the Work token account in CodexBar (`docs/claude-two-accounts.md`). Work's cost history already works without that.

@@ -30,6 +30,14 @@ public struct PetConfig: Codable, Sendable, Equatable {
     public var providers: [ProviderSpec]
     /// macOS system sound name for high-priority events ("Glass", "Ping", ...) or "none". nil: UI default.
     public var alertSound: String?
+    /// v1.4: Claude Code config dirs to read cost history from. nil: ~/.claude plus every ~/.claude-* with projects/.
+    public var claudeConfigDirs: [String]?
+    /// v1.4: `codexbar cost` refresh interval. Default 900 s (it scans logs), minimum 300.
+    public var costRefreshSeconds: Double = 900
+    /// v1.4: days of history per series. Default 7, 1...31.
+    public var costDays: Int = 7
+    /// v1.4: per `codexbar cost` invocation. Default 120 s (a cold log scan is slow), 10...300.
+    public var costTimeoutSeconds: Double = 120
 
     public static let defaultProviders: [ProviderSpec] = [
         .init(id: "claude", allAccounts: true),
@@ -53,6 +61,7 @@ public struct PetConfig: Codable, Sendable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case threshold, refreshSeconds, fetchTimeoutSeconds, maxReadingAgeSeconds, labels, providers, alertSound
+        case claudeConfigDirs, costRefreshSeconds, costDays, costTimeoutSeconds
     }
 
     public init(from decoder: Decoder) throws {
@@ -65,6 +74,10 @@ public struct PetConfig: Codable, Sendable, Equatable {
         maxReadingAgeSeconds = try c.decodeIfPresent(Double.self, forKey: .maxReadingAgeSeconds) ?? d.maxReadingAgeSeconds
         labels = try c.decodeIfPresent([String: String].self, forKey: .labels) ?? d.labels
         alertSound = try c.decodeIfPresent(String.self, forKey: .alertSound)
+        claudeConfigDirs = try c.decodeIfPresent([String].self, forKey: .claudeConfigDirs)
+        costRefreshSeconds = max(300, try c.decodeIfPresent(Double.self, forKey: .costRefreshSeconds) ?? 900)
+        costDays = min(31, max(1, try c.decodeIfPresent(Int.self, forKey: .costDays) ?? 7))
+        costTimeoutSeconds = min(300, max(10, try c.decodeIfPresent(Double.self, forKey: .costTimeoutSeconds) ?? 120))
         // Duplicate provider ids: first one wins.
         var seen = Set<String>()
         providers = (try c.decodeIfPresent([ProviderSpec].self, forKey: .providers) ?? d.providers)
@@ -117,6 +130,7 @@ public struct PetPaths: Sendable {
     public var configURL: URL { root.appendingPathComponent("config.json") }
     public var stateURL: URL { root.appendingPathComponent("state.json") }
     public var logURL: URL { root.appendingPathComponent("logs/agentpet.log") }
+    public var costURL: URL { root.appendingPathComponent("cost.json") }
 
     public func ensureDirectory() throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,

@@ -130,19 +130,33 @@ public enum ReadOnlyLaunch {
             if let v = environment[key], v.hasPrefix("/") { paths.append(real(v)) }
         }
         if let c = environment["CODEXBAR_CONFIG"], c.hasPrefix("/") { paths.append(real((c as NSString).deletingLastPathComponent)) }
+        // Extra Claude config dirs (~/.claude-b, ~/.claude-work, ...) used through CLAUDE_CONFIG_DIR.
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: h)) ?? [] where name.hasPrefix(".claude") {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: "\(h)/\(name)", isDirectory: &isDir), isDir.boolValue { paths.append("\(h)/\(name)") }
+        }
         return Array(Set(paths)).sorted()
     }
 
-    public static func allowedWritePaths(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String] {
-        var paths = ["/private/var/folders", "/private/tmp", "/dev"]
+    /// `codexbar cost` keeps its log-scan and price caches here and fails ("The file couldn't be saved") if it
+    /// cannot write them. Cost runs only (CONTRACTS v1.4 section 3b); usage runs never get these.
+    public static func costCachePaths(home: String) -> [String] {
+        let h = real(home)
+        return ["\(h)/Library/Caches/CodexBar/cost-usage", "\(h)/Library/Caches/CodexBar/model-pricing"]
+    }
+
+    public static func allowedWritePaths(environment: [String: String] = ProcessInfo.processInfo.environment,
+                                         extra: [String] = []) -> [String] {
+        var paths = ["/private/var/folders", "/private/tmp", "/dev"] + extra
         if let t = environment["TMPDIR"], t.hasPrefix("/") { paths.append(real(t)) }
         return Array(Set(paths)).sorted()
     }
 
-    public static func profile(home: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+    public static func profile(home: String, environment: [String: String] = ProcessInfo.processInfo.environment,
+                               extraWritable: [String] = []) -> String {
         func sub(_ ps: [String]) -> String { ps.map { "(subpath \"\($0.replacingOccurrences(of: "\"", with: ""))\")" }.joined(separator: " ") }
         return "(version 1)(allow default)(deny file-write*)"
-            + "(allow file-write* \(sub(allowedWritePaths(environment: environment))))"
+            + "(allow file-write* \(sub(allowedWritePaths(environment: environment, extra: extraWritable))))"
             + "(deny file-write* \(sub(deniedPaths(home: home, environment: environment))))"
     }
 
@@ -153,9 +167,11 @@ public enum ReadOnlyLaunch {
     }
 
     /// (executable, arguments) that run `bin args` inside the sandbox, or nil if the sandbox is unavailable.
-    public static func wrap(bin: String, arguments: [String], home: String = NSHomeDirectory()) -> (String, [String])? {
+    public static func wrap(bin: String, arguments: [String], home: String = NSHomeDirectory(),
+                            environment: [String: String] = ProcessInfo.processInfo.environment,
+                            extraWritable: [String] = []) -> (String, [String])? {
         guard FileManager.default.isExecutableFile(atPath: sandboxExec) else { return nil }
-        return (sandboxExec, ["-p", profile(home: home), bin] + arguments)
+        return (sandboxExec, ["-p", profile(home: home, environment: environment, extraWritable: extraWritable), bin] + arguments)
     }
 }
 

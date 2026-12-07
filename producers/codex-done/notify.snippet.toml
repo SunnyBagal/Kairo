@@ -1,0 +1,3 @@
+# Top-level key. Put it before any [section] in ~/.codex/config.toml.
+# This replaces an existing `notify` value. See producers/README.md before editing.
+notify = ["/usr/bin/python3", "/Users/sunny/Projects/agent-pet/producers/codex-done/on-done.py"]

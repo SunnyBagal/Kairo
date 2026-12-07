@@ -1,0 +1,111 @@
+import Darwin
+import Foundation
+import Testing
+@testable import PetCore
+
+@Suite struct TransportHardening {
+    @Test func malformedJSONGetsANegativeAck() throws {
+        let workspace = try HardeningWorkspace()
+        defer { workspace.remove() }
+        let (socket, server) = try startServer(in: workspace)
+        defer { server.stop() }
+
+        let response = try socket.exchange(Data("{\"v\":1,\"op\":\n".utf8))
+        #expect(response["ok"] as? Bool == false)
+        #expect(response["error"] as? String != nil)
+        #expect(try PetClient.send(.init(op: .ping), socketPath: socket.path).ok)
+    }
+
+    @Test(arguments: [65_537, 1_048_576])
+    func overlongLineGetsANegativeAck(byteCount: Int) throws {
+        let workspace = try HardeningWorkspace()
+        defer { workspace.remove() }
+        let (socket, server) = try startServer(in: workspace)
+        defer { server.stop() }
+
+        // Legal JSON whitespace leaves the frame valid except for its byte count.
+        var frame = Data(#"{"v":1,"op":"ping"}"#.utf8)
+        frame.append(Data(repeating: 0x20, count: byteCount - frame.count))
+        frame.append(10)
+        let response = try socket.exchange(frame)
+        #expect(response["ok"] as? Bool == false)
+        #expect(response["error"] as? String != nil)
+        #expect(try PetClient.send(.init(op: .ping), socketPath: socket.path).ok)
+    }
+
+    @Test func twentyConcurrentClientsReceiveAcks() async throws {
+        let workspace = try HardeningWorkspace()
+        defer { workspace.remove() }
+        let (socket, server) = try startServer(in: workspace, ackDelay: .milliseconds(75))
+        defer { server.stop() }
+
+        let failures = await withTaskGroup(of: String?.self, returning: [String].self) { group in
+            for _ in 0..<20 {
+                group.addTask {
+                    await withCheckedContinuation { continuation in
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            do {
+                                let ack = try PetClient.send(.init(op: .ping), socketPath: socket.path)
+                                continuation.resume(returning: ack.ok && ack.op == .ping ? nil : "unexpected ACK")
+                            } catch {
+                                continuation.resume(returning: String(describing: error))
+                            }
+                        }
+                    }
+                }
+            }
+            var results: [String] = []
+            for await error in group {
+                if let error { results.append(error) }
+            }
+            return results
+        }
+        #expect(failures.isEmpty, "Client errors: \(failures.sorted().joined(separator: ", "))")
+    }
+
+    @Test func notifyAgainstDeadSocketExitsZeroBeforeOneSecond() throws {
+        let workspace = try HardeningWorkspace()
+        defer { workspace.remove() }
+        let paths = PetPaths(root: workspace.url)
+        let socket = RawPetSocket(path: paths.socketURL.path)
+        try socket.leaveDeadListener()
+
+        let fallback = workspace.url.appendingPathComponent("fallback.log")
+        let process = Process()
+        process.executableURL = try HardeningWorkspace.cli()
+        process.arguments = ["notify", "--title", "Build finished", "--body", "Hardening test"]
+        process.environment = ProcessInfo.processInfo.environment.merging([
+            "AGENTPET_HOME": workspace.url.path,
+            "AGENTPET_FALLBACK_LOG": fallback.path,
+        ]) { _, fixture in fixture }
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        let exited = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in exited.signal() }
+        let clock = ContinuousClock()
+        let started = clock.now
+        try process.run()
+        guard exited.wait(timeout: .now() + 2) == .success else {
+            kill(process.processIdentifier, SIGKILL)
+            Issue.record("pet did not exit within the test watchdog")
+            return
+        }
+
+        #expect(started.duration(to: clock.now) < .seconds(1))
+        #expect(process.terminationReason == .exit)
+        #expect(process.terminationStatus == 0)
+        let script = try String(contentsOf: fallback, encoding: .utf8)
+        #expect(script.contains("display notification \"Hardening test\" with title \"AgentPet: Build finished\""))
+    }
+
+    private func startServer(in workspace: HardeningWorkspace, ackDelay: Duration = .zero) throws -> (RawPetSocket, PetServer) {
+        let socket = RawPetSocket(path: PetPaths(root: workspace.url).socketURL.path)
+        let server = PetServer(path: socket.path) { request in
+            if ackDelay > .zero { try? await Task.sleep(for: ackDelay) }
+            return WireAck(ok: true, op: request.op)
+        }
+        try server.start()
+        return (socket, server)
+    }
+}

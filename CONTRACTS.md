@@ -1,4 +1,4 @@
-# AgentPet contracts (v1.3)
+# AgentPet contracts (v1.4)
 
 Owner: **Artu 1 (t2v)**. Only Artu 1 edits this file. Need a change? Ask under "Artu 1" in HANDOFF.md.
 Every lane reads this before coding. Code must match these shapes exactly. JSON keys are camelCase.
@@ -9,9 +9,9 @@ Four agents. No Devin lane. Only edit what your lane owns; requests go in HANDOF
 
 | Lane | Agent | Owns |
 |---|---|---|
-| Artu 1 | Claude (t2v) | `Package.swift`, `CONTRACTS.md`, `HANDOFF.md`, `README.md`, `Sources/PetCore/**`, `Sources/pet/**`, `Sources/PetApp/main.swift`, `Sources/PetApp/AppDelegate.swift`, `Tests/PetCoreTests/Fixtures/codexbar/**`, `scripts/fake-codexbar`, `docs/claude-two-accounts.md`, phase gate |
+| Artu 1 | Claude (t2v) | `Package.swift`, `CONTRACTS.md`, `HANDOFF.md`, `README.md`, `Sources/PetCore/**`, `Sources/pet/**`, `Sources/PetApp/main.swift`, `Sources/PetApp/AppDelegate.swift`, `Tests/PetCoreTests/Fixtures/codexbar/**`, `Tests/PetCoreTests/CostTests.swift`, `scripts/fake-codexbar`, `docs/claude-two-accounts.md`, phase gate |
 | Bunny (UI) | claudeb | `Sources/PetApp/**` except the two Artu 1 files and `Resources/` (pet window, animation player, speech bubble, usage panel) |
-| Codex (review + tests) | Codex | `Tests/PetCoreTests/**` except `Fixtures/codexbar/`; review notes under `## Codex review` in HANDOFF.md |
+| Codex (review + tests) | Codex | `Tests/PetCoreTests/**` except `Fixtures/codexbar/` and `CostTests.swift` (Artu 1, Codex may extend); review notes under `## Codex review` in HANDOFF.md |
 | Grok (art, sound, producers) | Grok | `scripts/gen-*`, `Sources/PetApp/Resources/sprites/**`, `Sources/PetApp/Resources/sounds/**`, `producers/**` (Phase 2) |
 
 ## 1. Package (Package.swift)
@@ -71,7 +71,11 @@ One reading = one account x one rate window.
   "resetsAt": "2026-12-07T17:00:00Z",
   "fetchedAt": "2026-12-07T15:32:20Z",
   "freshness": "fresh",
-  "errorMessage": null
+  "detail": null,
+  "errorMessage": null,
+  "slot": "primary",
+  "slotLabel": "Session",
+  "windowLabel": "Session"
 }
 ```
 
@@ -87,6 +91,13 @@ One reading = one account x one rate window.
 | `freshness` | enum | `fresh`: read in this refresh, no error, CodexBar `updatedAt` within 15 min. `stale`: last good value restored or carried over (also after restart). `error`: this refresh failed and there is no usable value. |
 | `detail` | string or null | Optional extra text for the panel, e.g. billing: `"USD 42.50 of 50.00 used"`. |
 | `errorMessage` | string or null | Redacted (no emails, no tokens), max 240 chars. Set on `error` rows and on `stale` rows when the latest fetch failed. |
+| `slot` | string or null | v1.4. CodexBar slot the window came from: `primary` (Claude/Codex: 5-hour session), `secondary` (weekly), `tertiary` (e.g. a model-specific weekly). `null` on billing, error and not-set-up rows, and on rows restored from pre-v1.4 state until the next fresh read. |
+| `slotLabel` | string or null | v1.4. CodexBar's own name for the slot (`rateWindowLabels`, e.g. `"Session"`, `"Weekly"`). Validated: 1 to 40 chars, letters, digits, spaces and `()+.,:&'-` only. |
+| `windowLabel` | string | v1.4, derived, always present. `slotLabel` if set, else from `windowKind`: `5h` + primary -> `"5-hour session"`, `weekly` -> `"Weekly"`, `2d` -> `"2-day"`, `weekly-tertiary` -> `"Weekly (tertiary)"`, `billing` -> `"Billing"`, `none` -> `"No data"`. Ignored on decode. |
+
+**Every window reaches the UI (v1.4).** `op usage` returns one reading per account x window: primary, secondary and tertiary when CodexBar reports them. The panel must group by `accountId` and draw every window; the Phase 1 panel showed only the highest-percent window per account, which hid the 5-hour bar whenever weekly was higher. That was the UI side; the data side always sent both.
+
+**Not-set-up accounts (v1.4).** Every account logged in to a local Claude Code config dir (see 3b) is expected. If CodexBar does not report it (e.g. Claude Work before its token account is added), the readings contain one row for it: `windowKind "none"`, `usedPercent null`, `freshness "error"`, `detail "notSetUp"`, `errorMessage "not set up, see docs/claude-two-accounts.md"`, `label` from `config.labels` (e.g. `"Claude Work"`). It never alerts and is never saved as last good. It disappears as soon as CodexBar reports the account.
 
 ### Alert rules (bound to UsageReading)
 - Alert key = `provider|accountId|windowKind|resetsAt` with resetsAt floored to the minute as `yyyy-MM-ddTHH:mmZ` (UTC), or `none`.
@@ -109,12 +120,45 @@ A reading is `fresh` only with positive evidence: the invocation exited 0 (or on
 Accounts with no valid email and no valid org id get `accountId: "unidentified"`: shown, never alerted. Keys with resetsAt `none` are never pruned (such a window alerts once).
 Only providers with `enabled` (default true) are fetched. Each invocation runs in parallel with its own 20 s timeout and its own error. An `--all-accounts` error containing "does not support token accounts" or "No token accounts configured" is benign and ignored.
 Real output shapes (redacted) are in `Tests/PetCoreTests/Fixtures/codexbar/` (see its README).
-Fake binary for tests and UI work: `scripts/fake-codexbar` (set `CODEXBAR_PATH` to it and `FAKE_CODEXBAR_DIR` to a folder of `<provider>.json` / `<provider>-all.json`, optional `<provider>[-all].sleep` seconds and `.exit` code).
+Fake binary for tests and UI work: `scripts/fake-codexbar` (set `CODEXBAR_PATH` to it and `FAKE_CODEXBAR_DIR` to a folder of `<provider>.json` / `<provider>-all.json`, optional `<provider>[-all].sleep` seconds and `.exit` code). v1.4: `fake-codexbar cost --provider <p>` serves `cost-<p>.json`, or `cost-<p>-<basename of CLAUDE_CONFIG_DIR>.json` when that exists (e.g. `cost-claude-.claude-b.json`); a missing file gives CodexBar's "cost is only supported for ..." error, exit 1.
+
+## 3b. Cost history (v1.4)
+
+`CostMonitor` runs `codexbar cost --provider <p> --format json --days <costDays>` for `claude`, `codex` and `cursor`, every `costRefreshSeconds` (default 900; it scans logs), with its own timeout per invocation (`costTimeoutSeconds`, default 120). It never runs inside the usage refresh, so a slow scan cannot delay an alert. Other enabled providers (Grok) get a `noHistory` series and codexbar is not run for them.
+
+Same read-only sandbox as section 3, with one addition for cost runs only: writes are allowed under `~/Library/Caches/CodexBar/cost-usage` and `~/Library/Caches/CodexBar/model-pricing`, CodexBar's own scan and price caches (without them `codexbar cost` fails with "The file couldn't be saved"). Every `~/.claude*` directory is write-denied (usage and cost runs).
+
+**Claude attribution.** Config dirs: `config.claudeConfigDirs`, else `~/.claude` plus every `~/.claude-*` dir with a `projects/` folder. Each dir's account is read from one field, `oauthAccount.emailAddress`, of `~/.claude.json` (for `~/.claude`) or `<dir>/.claude.json`. Then:
+- one dir: ONE combined series (`attribution "combined"`, `accountId null`). No splitting, no estimates.
+- several dirs: one codexbar run per dir with `CLAUDE_CONFIG_DIR=<dir>`, summed per account (`attribution "account"`). A dir whose account cannot be read is its own series (`attribution "unattributed"`), never merged into an account.
+- any failed run fails that account's whole series (no partial sums).
+Codex and Cursor are one combined series each (their logs are not split by account).
+
+DailyUsage:
+```json
+{"provider":"claude","accountId":"work@example.com","date":"2026-12-06","totalTokens":128700974,"inputTokens":120,
+ "outputTokens":402211,"cacheReadTokens":126900000,"cacheCreationTokens":1398643,"costUSD":49.17}
+```
+`date` is CodexBar's local day `YYYY-MM-DD`. Token fields are integers >= 0 (missing -> 0; Codex has no `cacheCreationTokens`). `costUSD` is CodexBar's list-price estimate, `null` when unpriced. Only JSON numbers are accepted. Days without usage inside the range are present with zeros.
+
+CostSeries (one chart):
+```json
+{"provider":"claude","accountId":"work@example.com","label":"Claude Work","state":"ok","attribution":"account",
+ "days":[ DailyUsage, ... ],"fetchedAt":"2026-12-07T17:19:35Z","errorMessage":null,"sources":[".claude-b",".claude-sinistter"],
+ "totalCostUSD":318.68,"totalTokens":920956219}
+```
+| `state` | meaning | UI |
+|---|---|---|
+| `ok` | `days` holds the last `costDays` days, zero-filled | chart |
+| `noHistory` | provider has no local cost history (Grok). Not an error. `days` empty | explicit "no history" state, never an empty chart |
+| `error` | this run failed; `days` = last good days if any (with their old `fetchedAt`), `errorMessage` redacted | last chart dimmed + error, or error alone |
+
+Saved in `<AppSupport>/cost.json` (0600, atomic): `{"version":1,"series":[CostSeries],"lastRefresh":ISO8601}`. Labels: `config.labels` by email (`"Claude Work"`), else `"Claude (<local part>)"` when there are several accounts.
 
 ## 4. Socket protocol
 
 - Path: `<AppSupport>/pet.sock`, Unix domain stream socket, mode 0600, created by PetApp.
-- Framing: one UTF-8 JSON object per line, LF-terminated, max 64 KiB per line. Unterminated frames get no reply. `v` other than 1: `ok:false`.
+- Framing: one UTF-8 JSON object per line, LF-terminated, max 64 KiB per request line; ack lines may be up to 1 MiB (v1.4, cost history). Unterminated frames get no reply. `v` other than 1: `ok:false`.
 - The app only ever unlinks a stale path that is a socket owned by the user; a regular file at the path makes startup fail.
 - Per connection: the client sends one request line, the server writes one ack line, then closes.
 - The server must ack within 200 ms of receiving a line. Work happens after the ack.
@@ -124,6 +168,7 @@ Requests:
 {"v":1,"op":"event","event":{ PetEvent }}
 {"v":1,"op":"status"}
 {"v":1,"op":"usage"}
+{"v":1,"op":"cost"}
 {"v":1,"op":"ping"}
 ```
 
@@ -132,6 +177,7 @@ Ack (always a single line):
 {"v":1,"ok":true,"op":"event","id":"<event id>","duplicate":false}
 {"v":1,"ok":true,"op":"status","status":{"version":"0.1.0","pid":123,"uptimeSeconds":42,"lastRefresh":"2026-12-07T15:32:20Z","accounts":4,"threshold":90}}
 {"v":1,"ok":true,"op":"usage","readings":[ UsageReading, ... ]}
+{"v":1,"ok":true,"op":"cost","cost":[ CostSeries, ... ],"costRefreshedAt":"2026-12-07T17:19:35Z"}
 {"v":1,"ok":true,"op":"ping"}
 {"v":1,"ok":false,"error":"bad request: missing title"}
 ```
@@ -144,6 +190,7 @@ pet notify --title TEXT [--body TEXT] [--source NAME] [--type TYPE] [--anim ANIM
            [--priority low|normal|high] [--dedupe-key KEY] [--ttl SECONDS] [--id UUID]
 pet status [--json]
 pet usage --json
+pet cost [--json]
 pet --help
 ```
 Defaults: `--source cli`, `--type notify`, `--anim alert`, `--priority normal`, `--body ""`.
@@ -180,7 +227,7 @@ secrets. Tokens come from existing CLIs (`gh`, `railway`) at run time, never fro
 ## 6. Files in Application Support
 
 `AppSupport` = `~/Library/Application Support/AgentPet/`, or env `AGENTPET_HOME` (tests, dev). Directory mode 0700, files written by the app 0600.
-Dev-only env: `AGENTPET_RESOURCES_DIR` (folder with `sprites/` and `sounds/`, UI lane), `CODEXBAR_PATH`, `FAKE_CODEXBAR_DIR`, `FAKE_CODEXBAR_FRESH`, `AGENTPET_FALLBACK_LOG`.
+Dev-only env: `AGENTPET_CLAUDE_HOME` (v1.4: home to discover Claude config dirs in; when `AGENTPET_HOME` is set without it, discovery is off so dev and test runs never read the real logins), `AGENTPET_RESOURCES_DIR` (folder with `sprites/` and `sounds/`, UI lane), `CODEXBAR_PATH`, `FAKE_CODEXBAR_DIR`, `FAKE_CODEXBAR_FRESH`, `AGENTPET_FALLBACK_LOG`.
 UI-only preferences (pet position, mute) live in UserDefaults, not AppSupport.
 
 ```
@@ -188,6 +235,7 @@ AppSupport/
   pet.sock        socket (PetApp)
   config.json     user config; PetApp writes a default only if missing, never overwrites
   state.json      PetApp state, atomic write (temp file in same dir + rename)
+  cost.json       v1.4 cost history (section 3b), atomic, 0600
   logs/agentpet.log   one line per accepted socket event: time, id, source, type, anim, priority, duplicate.
                       No title or body. 0600, rotated at 1 MB to agentpet.log.1
 ```
@@ -199,6 +247,10 @@ config.json (every key optional):
   "refreshSeconds": 300,
   "fetchTimeoutSeconds": 20,
   "alertSound": "Glass",
+  "costRefreshSeconds": 900,
+  "costDays": 7,
+  "costTimeoutSeconds": 120,
+  "claudeConfigDirs": ["~/.claude", "~/.claude-b"],
   "labels": { "personal@example.com": "Personal", "work@example.com": "Work" },
   "providers": [
     {"id": "claude", "allAccounts": true},
@@ -220,6 +272,7 @@ state.json:
   "lastRefresh": "2026-12-07T15:32:20Z"
 }
 ```
+`costRefreshSeconds` (min 300), `costDays` (1 to 31), `costTimeoutSeconds` (10 to 300), `claudeConfigDirs` (v1.4, optional; omit for auto-discovery): see section 3b.
 `alertSound` (v1.3, optional): macOS system sound name played for `priority: high` events, or `"none"`. Read at app start.
 A corrupt state.json is renamed to `state.json.corrupt` and the app starts empty. Nothing is ever written to `~/.claude`, `~/.codex`, `~/.gemini`, `~/.codexbar` or the Keychain.
 
@@ -234,7 +287,7 @@ Sources/PetApp/Resources/
 - PNG, 256x256, RGBA, transparent background, the dragon centered with its feet on y = 232.
 - Playback 8 fps. `idle` and `sleep` loop; `alert`, `roar`, `celebrate`, `wake` play once, then go back to `idle`.
 - `roar.wav`: 16-bit PCM mono 44.1 kHz, at most 2 s, peak at or below -1 dBFS.
-- All frames and sounds come from our own scripts in `scripts/` (e.g. `scripts/gen-sprites.swift`, `scripts/gen-roar.swift`). The dragon is original and must not resemble any franchise character. No downloaded assets.
+- The bundled fallback uses artwork generated by the project. A personal skin can be selected by `<AppSupport>/sprite-atlas.json`, which describes a local image grid and maps each state to its original frames. The app reads and slices the image in memory. Personal skin images stay outside the app bundle.
 
 ## 8. In-app event flow (PetApp)
 

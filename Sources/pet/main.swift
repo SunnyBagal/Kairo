@@ -10,6 +10,7 @@ usage:
              [--priority low|normal|high] [--dedupe-key KEY] [--ttl SECONDS] [--id UUID]
   pet status [--json]
   pet usage --json
+  pet cost [--json]
   pet --help
 
 anim: idle|alert|roar|celebrate|sleep|wake. If AgentPet is not running, notify falls back to a macOS notification.
@@ -144,6 +145,31 @@ case "usage":
             print("\(r.label.padding(toLength: 22, withPad: " ", startingAt: 0)) \(r.windowKind.padding(toLength: 7, withPad: " ", startingAt: 0)) \(value)  [\(r.freshness.rawValue)]\(r.errorMessage.map { "  \($0)" } ?? "")")
         }
         if !result.running { print("(AgentPet not running: saved readings)") }
+    }
+
+case "cost":
+    // App down: saved cost.json. Never runs codexbar itself.
+    struct CostOut: Encodable { var running: Bool; var lastRefresh: Date?; var series: [CostSeries] }
+    let out: CostOut
+    if let ack = try? PetClient.send(WireRequest(op: .cost), socketPath: sock), ack.ok {
+        out = CostOut(running: true, lastRefresh: ack.costRefreshedAt, series: ack.cost ?? [])
+    } else {
+        let saved = (try? Data(contentsOf: paths.costURL)).flatMap { try? PetJSON.decoder().decode(CostState.self, from: $0) }
+        out = CostOut(running: false, lastRefresh: saved?.lastRefresh, series: saved?.series ?? [])
+    }
+    if flags["json"] != nil {
+        printJSON(out)
+    } else {
+        for s in out.series {
+            let total: String
+            switch s.state {
+            case .noHistory: total = "no history"
+            case .error: total = "error: \(s.errorMessage ?? "?")"
+            case .ok: total = s.totalCostUSD.map { String(format: "$%.2f", $0) } ?? "unpriced"
+            }
+            print("\(s.label.padding(toLength: 26, withPad: " ", startingAt: 0)) \(s.attribution.rawValue.padding(toLength: 12, withPad: " ", startingAt: 0)) \(s.days.count)d  \(s.totalTokens) tokens  \(total)")
+        }
+        if !out.running { print("(AgentPet not running: saved cost history)") }
     }
 
 case "--help", "-h", "help":

@@ -6,6 +6,10 @@ public struct RawAccount: Sendable, Hashable {
         public var kind: String
         public var usedPercent: Double
         public var resetsAt: Date?
+        /// CodexBar slot this came from: primary | secondary | tertiary (CONTRACTS v1.4).
+        public var slot: String? = nil
+        /// CodexBar's own name for the slot (`rateWindowLabels`), e.g. "Session", "Weekly". Validated, short.
+        public var title: String? = nil
     }
 
     public var provider: String
@@ -79,6 +83,11 @@ public enum CodexBarParser {
             // Args errors report provider "cli"; otherwise trust the entry, falling back to the request.
             let p = (entry["provider"] as? String).flatMap { $0 == "cli" ? nil : $0 } ?? provider
             if var a = account(from: usage, provider: p) {
+                if let titles = entry["rateWindowLabels"] as? [String: Any] {
+                    for i in a.windows.indices {
+                        a.windows[i].title = a.windows[i].slot.flatMap { validTitle(titles[$0]) }
+                    }
+                }
                 a.cached = isCached(entry) || isCached(usage)
                 a.ageSeconds = number(entry["ageSeconds"]) ?? number(usage["ageSeconds"])
                 accounts.append(a)
@@ -100,7 +109,7 @@ public enum CodexBarParser {
             var kind = WindowKind.from(minutes: minutes, slot: slot)
             // Two distinct quotas with the same duration must not overwrite each other.
             if windows.contains(where: { $0.kind == kind }) { kind = "\(kind)-\(slot)" }
-            windows.append(.init(kind: kind, usedPercent: pct, resetsAt: (w["resetsAt"] as? String).flatMap(ISO8601.parse)))
+            windows.append(.init(kind: kind, usedPercent: pct, resetsAt: (w["resetsAt"] as? String).flatMap(ISO8601.parse), slot: slot))
         }
         let billing = windows.isEmpty ? billingDetail(usage["providerCost"] as? [String: Any]) : nil
         guard !windows.isEmpty || billing != nil else { return nil }
@@ -108,6 +117,13 @@ public enum CodexBarParser {
                                  billingDetail: billing, updatedAt: (usage["updatedAt"] as? String).flatMap(ISO8601.parse))
         account.orgId = org
         return account
+    }
+
+    /// 1...40 chars, letters/digits/space and a little punctuation, no emails or paths.
+    static func validTitle(_ any: Any?) -> String? {
+        guard let s = (any as? String)?.trimmingCharacters(in: .whitespaces), !s.isEmpty, s.count <= 40,
+              s.range(of: "^[\\p{L}\\p{N} ()+.,:&'-]+$", options: .regularExpression) != nil else { return nil }
+        return s
     }
 
     /// "USD 42.50 of 50.00 used", or "USD 3.20 used" when there is no limit.

@@ -26,8 +26,14 @@ public actor UsageMonitor {
     private var loop: Task<Void, Never>?
     private var onUpdate: (@Sendable (Update) async -> Void)?
 
-    public init(paths: PetPaths, fetcher: UsageFetcher = UsageFetcher(), clock: @escaping @Sendable () -> Date = Date.init) {
+    /// Accounts known to exist locally that should get a card even when CodexBar does not report them.
+    /// nil (tests, default): none. The app passes `UsageMonitor.claudeDirAccounts`.
+    private let expected: (@Sendable (PetConfig) -> [UsageEngine.ExpectedAccount])?
+
+    public init(paths: PetPaths, fetcher: UsageFetcher = UsageFetcher(), clock: @escaping @Sendable () -> Date = Date.init,
+                expected: (@Sendable (PetConfig) -> [UsageEngine.ExpectedAccount])? = nil) {
         self.paths = paths
+        self.expected = expected
         try? paths.ensureDirectory()
         let (cfg, err) = PetConfig.load(paths: paths)
         config = cfg
@@ -77,7 +83,8 @@ public actor UsageMonitor {
             await self.publishPartial(soFar)
         }
         partial.close()
-        var out = UsageEngine.run(previous: state, results: results, config: cfg, now: clock())
+        var out = UsageEngine.run(previous: state, results: results, config: cfg, now: clock(),
+                                  expectedAccounts: expected?(cfg) ?? [])
         // Fired keys must be on disk before anyone hears the roar. If the save fails, keep the old ledger
         // in memory so the crossing stays eligible next refresh, and report no alert now.
         do {
@@ -106,7 +113,8 @@ public actor UsageMonitor {
         let done = Set(soFar.map(\.provider))
         var cfg = config
         cfg.providers = cfg.providers.map { var p = $0; p.enabled = p.enabled && done.contains(p.id); return p }
-        let fresh = UsageEngine.run(previous: state, results: soFar, config: cfg, now: clock()).readings
+        let fresh = UsageEngine.run(previous: state, results: soFar, config: cfg, now: clock(),
+                                    expectedAccounts: expected?(cfg) ?? []).readings
         let rest = readings.filter { !done.contains($0.provider) }
         let merged = UsageEngine.sorted(fresh + rest, config: config)
         readings = merged
@@ -139,4 +147,12 @@ private final class PartialCollector: @unchecked Sendable {
         return results
     }
     func close() { lock.lock(); closed = true; lock.unlock() }
+}
+
+extension UsageMonitor {
+    /// Every account logged in to a local Claude Code config dir (read-only: oauthAccount.emailAddress).
+    public static let claudeDirAccounts: @Sendable (PetConfig) -> [UsageEngine.ExpectedAccount] = { cfg in
+        let emails = ClaudeConfigDir.discover(configured: cfg.claudeConfigDirs).compactMap(\.accountEmail)
+        return Array(Set(emails)).sorted().map { UsageEngine.ExpectedAccount(provider: "claude", accountId: $0) }
+    }
 }

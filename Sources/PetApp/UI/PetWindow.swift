@@ -1,0 +1,192 @@
+// Owner: Bunny / UI lane (t2w). The floating pet: borderless, transparent, always on top, all Spaces,
+// draggable, remembers its position, click-through everywhere except on the sprite's opaque pixels.
+import AppKit
+import QuartzCore
+
+@MainActor
+final class PetWindow: NSPanel {
+    static let positionDefaultsKey = "AgentPet.petWindowOrigin"
+    static let spriteSize = NSSize(width: 128, height: 128)  // 256 px art at 2x
+
+    let spriteView: PetSpriteView
+    private let defaults: UserDefaults
+    private var hoverTimer: Timer?
+
+    init(animator: SpriteAnimator, defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        spriteView = PetSpriteView(animator: animator)
+        super.init(contentRect: NSRect(origin: .zero, size: Self.spriteSize),
+                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        level = .floating
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        hidesOnDeactivate = false
+        isReleasedWhenClosed = false
+        becomesKeyOnlyIfNeeded = true
+        isMovable = false  // we move it ourselves so a drag never starts on transparent pixels
+        contentView = spriteView
+        setFrameOrigin(restoredOrigin())
+        ignoresMouseEvents = true
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    func show() {
+        orderFrontRegardless()
+        startHoverTracking()
+    }
+
+    // MARK: Click-through
+
+    /// While the window ignores mouse events it gets no mouseMoved, so poll the cursor position.
+    /// 20 Hz, only a rect test unless the cursor is over the window. Paused while dragging.
+    private func startHoverTracking() {
+        guard hoverTimer == nil else { return }
+        let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateClickThrough() }
+        }
+        t.tolerance = 0.02
+        RunLoop.main.add(t, forMode: .common)
+        hoverTimer = t
+    }
+
+    func updateClickThrough() {
+        if spriteView.isDragging { ignoresMouseEvents = false; return }
+        let p = NSEvent.mouseLocation
+        let hit = frame.contains(p) && spriteView.isOpaque(atScreenPoint: p)
+        if ignoresMouseEvents == hit { ignoresMouseEvents = !hit }
+    }
+
+    // MARK: Position
+
+    func savePosition() {
+        defaults.set(NSStringFromPoint(frame.origin), forKey: Self.positionDefaultsKey)
+    }
+
+    /// Saved origin if it is still on some screen, else bottom-right of the main screen.
+    private func restoredOrigin() -> NSPoint {
+        if let s = defaults.string(forKey: Self.positionDefaultsKey) {
+            let p = NSPointFromString(s)
+            let r = NSRect(origin: p, size: Self.spriteSize)
+            if NSScreen.screens.contains(where: { $0.visibleFrame.intersection(r).width >= 40 && $0.visibleFrame.intersection(r).height >= 40 }) {
+                return p
+            }
+        }
+        let vf = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        return NSPoint(x: vf.maxX - Self.spriteSize.width - 40, y: vf.minY + 40)
+    }
+
+    /// Keeps at least 40 pt of the pet on a screen after a drag.
+    func clampToScreens() {
+        let f = frame
+        guard !NSScreen.screens.contains(where: { $0.visibleFrame.intersection(f).width >= 40 && $0.visibleFrame.intersection(f).height >= 40 }) else { return }
+        let vf = (NSScreen.screens.first { $0.frame.intersects(f) } ?? NSScreen.main)?.visibleFrame ?? f
+        var o = f.origin
+        o.x = min(max(o.x, vf.minX), vf.maxX - f.width)
+        o.y = min(max(o.y, vf.minY), vf.maxY - f.height)
+        setFrameOrigin(o)
+    }
+}
+
+/// Shows the animator's layer and turns mouse input into click / drag / context menu.
+@MainActor
+final class PetSpriteView: NSView {
+    let animator: SpriteAnimator
+    var onClick: (() -> Void)?
+    var onDragBegan: (() -> Void)?
+    var onDragEnded: (() -> Void)?
+    var menuProvider: (() -> NSMenu?)?
+
+    private(set) var isDragging = false
+    private var mouseDownScreen: NSPoint?
+    private var windowOriginAtDown: NSPoint = .zero
+
+    init(animator: SpriteAnimator) {
+        self.animator = animator
+        super.init(frame: NSRect(origin: .zero, size: PetWindow.spriteSize))
+        wantsLayer = true
+        layer?.backgroundColor = .clear
+        animator.layer.frame = bounds
+        animator.layer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+        layer?.addSublayer(animator.layer)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.button)
+        let name = animator.library.skinName ?? "AgentPet dragon"
+        setAccessibilityLabel("\(name). Click for usage, drag to move.")
+        toolTip = "\(name) · Click for usage"
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        animator.layer.contentsScale = window?.backingScaleFactor ?? 2
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    func isOpaque(atScreenPoint p: NSPoint) -> Bool {
+        guard let window else { return false }
+        return isOpaque(atLocal: convert(window.convertPoint(fromScreen: p), from: nil))
+    }
+
+    func isOpaque(atLocal local: NSPoint) -> Bool {
+        guard let frame = animator.currentFrame else { return false }
+        let rect = imageRect(for: frame.image)
+        guard rect.contains(local) else { return false }
+        let unit = CGPoint(x: (local.x - rect.minX) / rect.width, y: (local.y - rect.minY) / rect.height)
+        return frame.isOpaque(atUnit: unit)
+    }
+
+    /// Where `.resizeAspect` draws the image inside the view.
+    func imageRect(for image: CGImage) -> NSRect {
+        let iw = CGFloat(image.width), ih = CGFloat(image.height)
+        guard iw > 0, ih > 0 else { return bounds }
+        let s = min(bounds.width / iw, bounds.height / ih)
+        let w = iw * s, h = ih * s
+        return NSRect(x: bounds.midX - w / 2, y: bounds.midY - h / 2, width: w, height: h)
+    }
+
+    // A click whose target is a transparent pixel must not start anything, even if the window
+    // was still accepting events when the cursor arrived.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        isOpaque(atLocal: convert(point, from: superview)) ? self : nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        mouseDownScreen = NSEvent.mouseLocation
+        windowOriginAtDown = window?.frame.origin ?? .zero
+        isDragging = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start = mouseDownScreen, let window else { return }
+        let now = NSEvent.mouseLocation
+        let dx = now.x - start.x, dy = now.y - start.y
+        if !isDragging {
+            guard hypot(dx, dy) >= 3 else { return }
+            isDragging = true
+            onDragBegan?()
+        }
+        window.setFrameOrigin(NSPoint(x: windowOriginAtDown.x + dx, y: windowOriginAtDown.y + dy))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { mouseDownScreen = nil; isDragging = false }
+        if isDragging {
+            (window as? PetWindow)?.clampToScreens()
+            (window as? PetWindow)?.savePosition()
+            onDragEnded?()
+        } else if mouseDownScreen != nil {
+            onClick?()
+        }
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        guard let menu = menuProvider?() else { return }
+        NSMenu.popUpContextMenu(menu, with: event, for: self)
+    }
+}

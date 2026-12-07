@@ -32,6 +32,18 @@ If a provider token expires, CodexBar can't save a refreshed one from inside the
 Open the CodexBar app (outside the sandbox) so it can refresh its login. The next AgentPet refresh (5 min, or Refresh in the panel) is fresh again.
 Stale readings never alert. The last good value stays visible with "as of HH:mm".
 
+## Claude accounts and cost history
+
+The panel shows every quota window per account: the 5-hour session, weekly, and a third window when CodexBar reports one.
+
+**Accounts.** AgentPet expects one Claude account per local Claude Code config dir. That is `~/.claude` for `claude`, and `~/.claude-b` for the `claudeb` alias, which sets `CLAUDE_CONFIG_DIR`. Name them in `config.json` labels by email (`"Personal"`, `"Work"`). An account CodexBar does not report yet shows a card that says "not set up, see docs/claude-two-accounts.md".
+
+**Per-day history.** Every 15 minutes the app runs `codexbar cost --provider <p> --format json --days 7`, once per Claude config dir, and adds the results up per account.
+- Logs are split by config dir, not by login. If both accounts write to one dir, you get ONE combined Claude series.
+- Grok has no local history and shows "no history".
+- `pet cost` prints the current series.
+- To let it scan, the sandbox lets `codexbar cost` write its own caches under `~/Library/Caches/CodexBar/`. Nothing else becomes writable.
+
 ## Rules
 - Usage data comes only from the `codexbar` CLI. CodexBar runs inside a sandbox that denies writes to agent and CodexBar config directories, with Keychain access off. The app is read-only on every account.
 - Nothing is installed to /Applications. No launchd agents are registered, and ~/.claude/settings.json is not edited. Install snippets live in docs and you apply them yourself.

@@ -3,9 +3,11 @@ import Foundation
 /// CONTRACTS.md section 4. One JSON object per line, one ack line back.
 public let petProtocolVersion = 1
 public let maxLineBytes = 64 * 1024
+/// v1.4: replies (cost history) may be larger than requests. Requests stay at 64 KiB.
+public let maxAckBytes = 1024 * 1024
 
 public struct WireRequest: Codable, Sendable {
-    public enum Op: String, Codable, Sendable { case event, status, usage, ping }
+    public enum Op: String, Codable, Sendable { case event, status, usage, ping, cost }
     public var v: Int
     public var op: Op
     public var event: PetEvent?
@@ -44,9 +46,15 @@ public struct WireAck: Codable, Sendable {
     public var status: PetStatus?
     public var readings: [UsageReading]?
     public var error: String?
+    /// v1.4, op `cost`.
+    public var cost: [CostSeries]?
+    public var costRefreshedAt: Date?
 
     public init(ok: Bool, op: WireRequest.Op? = nil, id: String? = nil, duplicate: Bool? = nil,
-                status: PetStatus? = nil, readings: [UsageReading]? = nil, error: String? = nil) {
+                status: PetStatus? = nil, readings: [UsageReading]? = nil, error: String? = nil,
+                cost: [CostSeries]? = nil, costRefreshedAt: Date? = nil) {
+        self.cost = cost
+        self.costRefreshedAt = costRefreshedAt
         self.v = petProtocolVersion
         self.ok = ok
         self.op = op

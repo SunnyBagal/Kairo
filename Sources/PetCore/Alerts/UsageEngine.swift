@@ -75,6 +75,8 @@ public enum UsageEngine {
         var resetsAt: Date?
         var fresh: Bool
         var updatedAt: Date?
+        var slot: String? = nil
+        var title: String? = nil
     }
 
     struct MergedAccount {
@@ -123,7 +125,7 @@ public enum UsageEngine {
                     m.billingFresh = fresh
                 }
                 for w in a.windows {
-                    let cand = MergedWindow(kind: w.kind, usedPercent: w.usedPercent, resetsAt: w.resetsAt, fresh: fresh, updatedAt: a.updatedAt)
+                    let cand = MergedWindow(kind: w.kind, usedPercent: w.usedPercent, resetsAt: w.resetsAt, fresh: fresh, updatedAt: a.updatedAt, slot: w.slot, title: w.title)
                     if let cur = m.windows[w.kind], !better(cand, than: cur) { continue }
                     m.windows[w.kind] = cand
                 }
@@ -158,7 +160,21 @@ public enum UsageEngine {
         return (rewritten, aliases)
     }
 
-    public static func run(previous: PetState, results rawResults: [FetchResult], config: PetConfig, now: Date) -> Output {
+    /// An account we know exists locally (e.g. a Claude config dir's login) that CodexBar may not report yet.
+    public struct ExpectedAccount: Sendable, Hashable {
+        public var provider: String
+        public var accountId: String
+        public init(provider: String, accountId: String) {
+            self.provider = provider
+            self.accountId = accountId.lowercased()
+        }
+    }
+
+    /// Panel text for an expected account CodexBar does not report (CONTRACTS v1.4).
+    public static let notSetUp = "not set up, see docs/claude-two-accounts.md"
+
+    public static func run(previous: PetState, results rawResults: [FetchResult], config: PetConfig, now: Date,
+                           expectedAccounts: [ExpectedAccount] = []) -> Output {
         let maxAge = config.maxReadingAgeSeconds
         let (results, aliases) = applyAliases(rawResults, known: previous.aliases ?? [:])
         let merged = merge(results, now: now, maxAge: maxAge)
@@ -199,7 +215,8 @@ public enum UsageEngine {
                 guard state.firedAlerts[key] == nil else { continue }
                 state.firedAlerts[key] = now
                 let reading = UsageReading(provider: m.provider, accountId: m.accountId, label: label, windowKind: w.kind,
-                                           usedPercent: w.usedPercent, resetsAt: w.resetsAt, fetchedAt: now, freshness: .fresh)
+                                           usedPercent: w.usedPercent, resetsAt: w.resetsAt, fetchedAt: now, freshness: .fresh,
+                                           slot: w.slot, slotLabel: w.title)
                 crossings.append(Crossing(key: key, reading: reading,
                                           message: message(label: label, usedPercent: w.usedPercent, windowKind: w.kind)))
             }
@@ -222,6 +239,8 @@ public enum UsageEngine {
                 if !w.fresh, var lg = lastGoodByID["\(m.key)|\(w.kind)"] {
                     // Not fresh now: show the last good value with its original time and the current error.
                     lg.label = label
+                    lg.slot = lg.slot ?? w.slot
+                    lg.slotLabel = lg.slotLabel ?? w.title
                     lg.freshness = .stale
                     lg.errorMessage = why
                     readings.append(lg)
@@ -232,7 +251,8 @@ public enum UsageEngine {
                     usedPercent: w.usedPercent, resetsAt: w.resetsAt,
                     fetchedAt: w.fresh ? now : (w.updatedAt ?? now),
                     freshness: w.fresh ? .fresh : .stale,
-                    errorMessage: w.fresh ? (m.accountId == RawAccount.unidentified ? "no account identity: alerts off" : nil) : why))
+                    errorMessage: w.fresh ? (m.accountId == RawAccount.unidentified ? "no account identity: alerts off" : nil) : why,
+                    slot: w.slot, slotLabel: w.title))
             }
             if let b = m.billing {
                 readings.append(UsageReading(
@@ -255,6 +275,26 @@ public enum UsageEngine {
             readings.append(UsageReading(provider: p, accountId: "unknown", label: ProviderNames.display(p),
                                          windowKind: WindowKind.none, usedPercent: nil, resetsAt: nil,
                                          fetchedAt: now, freshness: .error, errorMessage: err))
+        }
+        // Expected accounts with no row at all: one "not set up" card each. No percent, so never an alert,
+        // and not fresh, so never saved as last good.
+        let accountsWithRows = Set(readings.map(\.accountKey))
+        let expectedMissing = Set(expectedAccounts).filter {
+            enabled.contains($0.provider) && !accountsWithRows.contains("\($0.provider)|\($0.accountId)")
+        }
+        if !expectedMissing.isEmpty {
+            let all = Set(readings.filter { $0.accountId != "unknown" }.map { ($0.provider, $0.accountId) }.map { "\($0.0)|\($0.1)" })
+                .union(expectedMissing.map { "\($0.provider)|\($0.accountId)" })
+            let names = labels(for: all.sorted().map { k in
+                let parts = k.split(separator: "|", maxSplits: 1).map(String.init)
+                return (parts[0], parts[1], parts[1].contains("@") ? parts[1] : nil)
+            }, config: config)
+            for e in expectedMissing.sorted(by: { $0.accountId < $1.accountId }) {
+                readings.append(UsageReading(provider: e.provider, accountId: e.accountId,
+                                             label: names["\(e.provider)|\(e.accountId)"] ?? ProviderNames.display(e.provider),
+                                             windowKind: WindowKind.none, usedPercent: nil, resetsAt: nil, fetchedAt: now,
+                                             freshness: .error, detail: "notSetUp", errorMessage: notSetUp))
+            }
         }
         readings = sorted(readings, config: config)
 

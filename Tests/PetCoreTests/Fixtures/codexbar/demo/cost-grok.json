@@ -1,0 +1,1 @@
+[{"error":{"code":1,"message":"Error: cost is only supported for Antigravity, Claude, Codex, Cursor, Muse Code, OpenCode Go, Pi.","kind":"args"},"source":"cli","provider":"cli"}]

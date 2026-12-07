@@ -118,7 +118,7 @@ public enum PetClient {
             if r < 0 || err != 0 { throw SocketError.system("connect", err != 0 ? err : errno) }
         }
         try writeAll(fd, try PetJSON.line(request), deadline: deadline)
-        let line = try readLine(fd, deadline: deadline)
+        let line = try readLine(fd, deadline: deadline, maxBytes: maxAckBytes)
         return try PetJSON.decoder().decode(WireAck.self, from: line)
     }
 }

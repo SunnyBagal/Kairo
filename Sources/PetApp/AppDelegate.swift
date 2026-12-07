@@ -10,6 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let startedAt = Date()
     private let bus = EventBus()
     private var monitor: UsageMonitor!
+    private var costMonitor: CostMonitor!
     private var server: PetServer?
     private var ui: PetController!
 
@@ -20,7 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ui = PetController()
         let (config, _) = PetConfig.load(paths: paths)
         if let sound = config.alertSound { ui.setAlertSound(sound) }
-        monitor = UsageMonitor(paths: paths)
+        monitor = UsageMonitor(paths: paths, expected: UsageMonitor.claudeDirAccounts)
+        costMonitor = CostMonitor(paths: paths)
 
         // Bus -> UI.
         // UI work is queued, so the socket ack (dedupe decision only) stays well inside 200 ms.
@@ -47,6 +49,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await monitor.start()
         }
 
+        // Cost history: its own 15-minute loop (log scans), never in the usage refresh path.
+        // Saved history (cost.json) first so the charts are never empty, then the loop.
+        let costMonitor = self.costMonitor!
+        Task {
+            await costMonitor.setOnUpdate { series in
+                await MainActor.run { ui.updateCost(series) }
+            }
+            let saved = await costMonitor.series
+            await MainActor.run { ui.updateCost(saved) }
+            await costMonitor.start()
+        }
+
         // Manual refresh from the panel.
         let monitor = self.monitor!
         ui.onRefreshRequested = { Task { await monitor.refresh() } }
@@ -58,13 +72,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         server?.stop()
         let monitor = self.monitor
-        Task { await monitor?.stop() }
+        let costMonitor = self.costMonitor
+        Task { await monitor?.stop(); await costMonitor?.stop() }
     }
 
     private func startServer() {
         let bus = self.bus
         let eventLog = EventLog(url: paths.logURL)
         let monitor = self.monitor!
+        let costMonitor = self.costMonitor!
         let startedAt = self.startedAt
         let server = PetServer(path: paths.socketURL.path) { request in
             switch request.op {
@@ -74,6 +90,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return WireAck(ok: true, op: .status, status: await monitor.status(startedAt: startedAt))
             case .usage:
                 return WireAck(ok: true, op: .usage, readings: await monitor.readings)
+            case .cost:
+                return WireAck(ok: true, op: .cost, cost: await costMonitor.series,
+                               costRefreshedAt: await costMonitor.lastRefresh)
             case .event:
                 guard let raw = request.event else { return .failure("bad request: missing event") }
                 switch raw.normalized() {

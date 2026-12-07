@@ -105,7 +105,7 @@ enum TH {
         let codex = TH.account("codex", email: "personal@example.com", pct: 99)
         let out = TH.run([TH.fetch([work]), TH.fetch([codex], provider: "codex")])
         let e = try #require(out.alertEvent)
-        #expect(e.type == "usage.alert" && e.anim == .roar && e.priority == .high && e.source == "agentpet")
+        #expect(e.type == "usage.alert" && e.anim == .roar && e.priority == .high && e.source == "usage")
         #expect(e.body.split(separator: "\n").map(String.init) == [
             "Claude Work has used 94% of its 5-hour limit",
             "Claude Work has used 91% of its weekly limit",
@@ -530,7 +530,7 @@ enum TH {
         #expect(out.readings.first?.usedPercent == 10 && out.state.lastGood.count == 1)
     }
 
-    @Test func noResetKeyFiresOnceAndIsNeverPruned() {
+    @Test func noResetKeyRemainsDisarmedWithoutAFreshLowReading() {
         let a = TH.run([TH.fetch([TH.account(pct: 95, resetsAt: nil)])])
         #expect(a.alertEvent != nil)
         let muchLater = TH.now.addingTimeInterval(30 * 86400)
