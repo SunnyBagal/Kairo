@@ -1,4 +1,4 @@
-# AgentPet contracts (v1)
+# AgentPet contracts (v1.2)
 
 Owner: **Artu 1 (t2v)**. Only Artu 1 edits this file. Need a change? Ask under "Artu 1" in HANDOFF.md.
 Every lane reads this before coding. Code must match these shapes exactly. JSON keys are camelCase.
@@ -101,6 +101,9 @@ One reading = one account x one rate window.
 ### Usage source
 CodexBar CLI only: `codexbar --format json --provider <id>`, plus a second separate invocation with `--all-accounts` for providers with `allAccounts: true`.
 Binary: env `CODEXBAR_PATH`, else `/opt/homebrew/bin/codexbar`, `/usr/local/bin/codexbar`, PATH.
+**Read-only launch (mandatory):** every CodexBar invocation runs as `/usr/bin/sandbox-exec -p <profile> codexbar ...` with `file-write*` denied under `~/.config/codexbar`, `~/.codexbar`, `~/.claude`, `~/.codex`, `~/.gemini`, `~/.cursor`, `~/.grok` and `~/Library/Keychains` (real paths), and with env `CODEXBAR_DISABLE_KEYCHAIN_ACCESS=1`. No sandbox, no run (fail-closed).
+A reading is `fresh` only with positive evidence: the invocation exited 0 (or only benign all-accounts errors), the entry is not marked cached/stale (`stale`, `cached`, `isStale`, source containing `cache` or `codexbar-app`), `updatedAt` is present, not more than 5 min in the future and at most 15 min old, and any `ageSeconds` is at most 15 min.
+Accounts with no valid email and no valid org id get `accountId: "unidentified"`: shown, never alerted. Keys with resetsAt `none` are never pruned (such a window alerts once).
 Only providers with `enabled` (default true) are fetched. Each invocation runs in parallel with its own 20 s timeout and its own error. An `--all-accounts` error containing "does not support token accounts" or "No token accounts configured" is benign and ignored.
 Real output shapes (redacted) are in `Tests/PetCoreTests/Fixtures/codexbar/` (see its README).
 Fake binary for tests and UI work: `scripts/fake-codexbar` (set `CODEXBAR_PATH` to it and `FAKE_CODEXBAR_DIR` to a folder of `<provider>.json` / `<provider>-all.json`, optional `<provider>[-all].sleep` seconds and `.exit` code).
@@ -108,7 +111,8 @@ Fake binary for tests and UI work: `scripts/fake-codexbar` (set `CODEXBAR_PATH` 
 ## 4. Socket protocol
 
 - Path: `<AppSupport>/pet.sock`, Unix domain stream socket, mode 0600, created by PetApp.
-- Framing: one UTF-8 JSON object per line, LF-terminated, max 64 KiB per line.
+- Framing: one UTF-8 JSON object per line, LF-terminated, max 64 KiB per line. Unterminated frames get no reply. `v` other than 1: `ok:false`.
+- The app only ever unlinks a stale path that is a socket owned by the user; a regular file at the path makes startup fail.
 - Per connection: the client sends one request line, the server writes one ack line, then closes.
 - The server must ack within 200 ms of receiving a line. Work happens after the ack.
 
@@ -148,7 +152,9 @@ Defaults: `--source cli`, `--type notify`, `--anim alert`, `--priority normal`, 
 
 ## 6. Files in Application Support
 
-`AppSupport` = `~/Library/Application Support/AgentPet/`, or env `AGENTPET_HOME` (tests, dev). Directory mode 0700.
+`AppSupport` = `~/Library/Application Support/AgentPet/`, or env `AGENTPET_HOME` (tests, dev). Directory mode 0700, files written by the app 0600.
+Dev-only env: `AGENTPET_RESOURCES_DIR` (folder with `sprites/` and `sounds/`, UI lane), `CODEXBAR_PATH`, `FAKE_CODEXBAR_DIR`, `FAKE_CODEXBAR_FRESH`, `AGENTPET_FALLBACK_LOG`.
+UI-only preferences (pet position, mute) live in UserDefaults, not AppSupport.
 
 ```
 AppSupport/

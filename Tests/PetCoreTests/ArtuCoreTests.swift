@@ -355,6 +355,8 @@ enum TH {
         for i in 0..<20 { try store.save(PetState(firedAlerts: ["k\(i)": TH.now])) }
         #expect(try FileManager.default.contentsOfDirectory(atPath: dir.path) == ["state.json"])
         #expect(store.load().firedAlerts.count == 1)
+        let mode = try FileManager.default.attributesOfItem(atPath: dir.appendingPathComponent("state.json").path)[.posixPermissions] as? Int
+        #expect(mode == 0o600)
     }
 
     @Test func corruptStateIsSetAside() throws {

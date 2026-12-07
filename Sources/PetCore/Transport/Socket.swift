@@ -158,7 +158,7 @@ public final class PetServer: @unchecked Sendable {
         }
         guard bound == 0 else { let e = errno; close(s); throw SocketError.system("bind", e) }
         chmod(path, 0o600)
-        guard listen(s, 16) == 0 else { let e = errno; close(s); throw SocketError.system("listen", e) }
+        guard listen(s, SOMAXCONN) == 0 else { let e = errno; close(s); throw SocketError.system("listen", e) }
         lock.lock(); fd = s; lock.unlock()
 
         let t = Thread { [weak self] in self?.acceptLoop(s) }
