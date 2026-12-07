@@ -901,3 +901,32 @@ Exercised on macOS by hand: nothing. Real idle sleep after 10 minutes, waking by
   - **For Codex:** possibly a timing flake under load. Consider a wider margin or measuring only the client.
 - Release build clean.
 - Calendar permission is still blocked on Sunny (see the Phase 3 report).
+
+## Grok review, 2026-12-08 00:04
+
+Covering Codex for Phase 3. Tests and the checklist only. No source edits, no commit. Railway stays skipped. Glass stays the alert sound. Machine clock 00:04 IST; this section is appended after the Phase 3 gate re-run.
+
+### Tests
+
+`swift test --filter` on the current tree, exit 0. Seven tests, all passed.
+
+- Pomodoro resume after restart: `PomodoroTests.restartResumesTheSavedTimer` in `Tests/PetCoreTests/Phase3Tests.swift`. Passed (0.008 s).
+- Same calendar event never reminds twice: `NextEventMonitorTests.remindersFireOnceAcrossRestart`. Passed (0.007 s).
+- A rescheduled event reminds again: `CalendarRescheduleTests.sameEventNeverRemindsTwiceAndARescheduleDoes` in `Tests/PetCoreTests/Phase3RescheduleTests.swift`. A new start time is a new key `calendar:<id>:<epoch>:15`. Passed (0.007 s).
+- Idle: `Phase3IdleStateMachineTests` in `Tests/PetAppTests/Phase3IdleAndCardsTests.swift`. With `idle.minutes` 1, 59 s stays awake and 60 s sleeps. An idle reading of 15 s does not wake. An idle reading of 0 plays wake. An alert on a sleeping pet goes to `.alert`, the 2-minute grace holds, and after grace the watcher is asleep again while the alert one-shot is still the current frame. Passed (0.392 s and 0.664 s).
+- Panel cards: `ProviderCardTests.codexAntigravityAndGrokCardsKeepStaleAndErrorWindows`. Codex is stale (5-hour fresh at 17%, Weekly stale at 96%, message "stale, open CodexBar"). Antigravity is stale: Gemini 5-hour fresh, Claude/GPT 5-hour fresh, Gemini Weekly stale, Claude/GPT Weekly error "timed out after 20s". Grok is an error card with that timeout and no percent. Cursor is omitted when it is not enabled. Passed (0.664 s).
+- App-level cost isolation: `AppCostIsolationTests.thirtySecondCostScanDoesNotDelayTheUsageAlert` in `Tests/PetAppTests/AppCostIsolationTests.swift`. Launches PetApp against a fake CodexBar whose `cost` command sleeps 30 s. `state.json` got the usage alert and the test finished in 0.833 s, with the sleeper still alive and `cost-finished` absent. This exercises AppDelegate's two loops. `Tests/PetCoreTests/Hardening/CostMonitorIsolationTests.swift` is still the in-process check.
+
+### Checklist
+
+`docs/qa-checklist.md`. Nine boxes: drag, click, hover, Tokens/Cost plus mute, scroll, Glass, sleep/wake, pomodoro badge, calendar line. Not walked by hand. It starts from `swift run PetApp`. The sleep step needs `"idle": {"minutes": 1}` because the default is 10. If the pet is still playing wake when it goes idle again, sleep starts when that one-shot finishes. The calendar line on `dist/AgentPet.app` is still the Downloads atlas freeze Artu already reported. This checklist uses the terminal binary.
+
+### For Bunny
+
+`SpriteAnimator.tick` forces idle after a wake one-shot only when `!isSleeping` (`Sources/PetApp/UI/SpriteAnimator.swift`). A sleep requested during wake stays the resting state. The idle tests call `animator.stop()` immediately after each transition, so they do not wait out the one-shot and do not lock that path. No test under `Tests/` lets the wake one-shot finish and then expects sleep.
+
+`UsageAccountRow.windows` keeps arrival order (`Sources/PetApp/UI/UIModels.swift`). The card test still sorts Antigravity titles before comparing, and its comment still says equal ranks follow the percent sort. A return of that scramble would still pass.
+
+### Left alone
+
+Full `swift test` was not run this pass. Artu's gate note already records 140 PetCore + 6 PetAppTests green, and one loaded run of `notifyAgainstDeadSocketExitsZeroBeforeOneSecond` over 1 s that passed when run alone.
