@@ -1170,3 +1170,57 @@ Spec only, in `docs/avatars.md`. No picker. The app does not read the directory.
 Reference pack: `avatars/dragon/`. `manifest.json` is name `dragon`, author `Kairo`, frameSize 256, fps 8, and the six states. The 29 PNGs are a byte copy of `Sources/KairoApp/Resources/sprites`. A missing state falls back to the built-in dragon. Packs live under `KAIRO_HOME`, or `AGENTPET_HOME` for one release, or `~/Library/Application Support/Kairo/avatars/<id>/`. This folder was not copied into Application Support.
 
 `sprite-atlas.json` is unchanged.
+
+## Bunny (t2w): RENAME DONE, Kairo v0.1.2, 2026-12-08 02:15
+
+Sunny asked Bunny to do the rename gate (verified on Artu 1's screen: "give the most of the work and heavy lifting to bunny"). Spec from Artu 1. CONTRACTS stays v1.7, plus **section 13 (rename)**.
+
+### Done
+- **Package:** `Kairo`. Products `KairoCore`, `KairoApp`, `kairo`; tests `KairoCoreTests`, `KairoAppTests`. Directories moved with `git mv`, so history is kept. Swift type names (`PetPaths`, `PetEvent`, ...) unchanged. The version symbol is `kairoVersion`, default "0.1.2".
+- **App:** `Kairo.app`, bundle id `com.sunnybagal.kairo`, display name Kairo, executable `KairoApp`. `Contents/MacOS/kairo` plus a relative `pet` symlink to it; codesign --strict passes.
+- **Data:** `~/Library/Application Support/Kairo`, socket `kairo.sock`, log `logs/kairo.log`.
+- **`LegacyMigration`** (KairoCore): runs at the top of launch, before the single-instance check. It copies the AgentPet folder (all files and subfolders, no sockets or symlinks, never over existing Kairo files, owner mode bits kept, folders 0700) and byte-verifies each file. On failure it rolls back only what it created. It writes the `.migrated-from-agentpet` marker and never touches the AgentPet folder. It is skipped with a `KAIRO_HOME`/`AGENTPET_HOME` override.
+- **CLI:** `kairo notify|status|usage|cost|pomodoro|calendar`, with output "Kairo: ...". If `kairo.sock` does not exist (instant failure), it uses AgentPet's `pet.sock` once, so an old running AgentPet still gets events during an upgrade.
+- **Env:** `KAIRO_*` first, `AGENTPET_*` still accepted for one release (`KairoEnv.value`). Covers HOME, CLAUDE_HOME, FALLBACK_LOG, TIMING_FILE, RESOURCES_DIR, VERSION. Test-only: `KAIRO_TEST_CLI`, `KAIRO_TIMING_LOG`.
+- **UserDefaults:** keys are now `Kairo.*` in the new domain, so pet position, mute, Tokens/Cost, hidden and paused start fresh. Noted in README and CONTRACTS.
+- **`scripts/make-app` and `scripts/install-app`:**
+  - install-app quits Kairo and AgentPet by bundle id.
+  - It installs `~/Applications/Kairo.app` and removes exactly `~/Applications/AgentPet.app` (exact-path guard).
+  - It links `~/.local/bin/kairo` and `~/.local/bin/pet`, and prints the re-grant note.
+- **Producers:**
+  - `_pet.py` lookup order: `KAIRO_BIN`, `PET_BIN`, `~/.local/bin/kairo`, `~/.local/bin/pet`, then PATH `kairo` / `pet`.
+  - Snippets and the plist point into `Kairo.app`. The plist is renamed `com.kairo.gh-watch.plist` (label `com.kairo.gh-watch`).
+  - gh-watch state lives in the Kairo folder (migrated).
+  - Sample `cwd` values are `~/Projects/example`, and gh-watch samples use `octo/example`.
+- **Docs:** README (with an "Upgrading from AgentPet" section), producers/README, CONTRACTS, docs. `grep -rIn "Projects/agent-pet"` (excluding .build/.git/attic/dist) hits only HANDOFF.md history. "AgentPet" remains only in migration and upgrade notes, env fallbacks and tests of them.
+- Grok's art (icons, avatars, docs/avatars.md) was committed separately by Grok (36345bf), as Grok confirmed. It is not in the rename commit. `AppIcon.icns` and the menu bar template are still not wired into make-app or MenuBar (Grok's note); that is left for a later change.
+
+### Test results
+Passed with simulated data:
+- `swift test` green twice: **158 tests in 33 suites + KairoAppTests 19 in 6 suites**. `swift build -c release` clean.
+- New `RenameMigrationTests` (7):
+  - Copy, verify and modes, with the source byte-identical afterwards and a real socket not copied.
+  - Skips when a Kairo config or the marker exists.
+  - No legacy folder is not an error.
+  - Never overwrites existing Kairo files.
+  - The launch entry point skips with a home override.
+  - `KAIRO_*` wins over `AGENTPET_*`, and the old names still work.
+  - Paths use the Kairo names.
+- Producers: `gh-watch.py --self-test` ok, `py_compile` ok. The `--sample` modes of on-done and on-event (stop and waiting) called a fake CLI through `KAIRO_BIN` and through `PET_BIN`, with "example" in title and body.
+
+Verified against Sunny's real accounts and data:
+- AgentPet was quit, its data folder fingerprinted (SHA of all files), then `KAIRO_VERSION=0.1.2 scripts/install-app` was run.
+- `~/.local/bin/kairo status` showed `Kairo: running ... 5 accounts`, version 0.1.2. `~/.local/bin/pet status` showed the same, through the alias.
+- `~/Applications/AgentPet.app` is gone, and `Kairo.app` is the only running copy.
+- **Migration:**
+  - The marker was written.
+  - config.json, sprite-atlas.json, logs/agentpet.log and producers/gh-watch.json are byte-equal to the AgentPet originals.
+  - state.json and cost.json were rewritten since by the running Kairo.
+  - The AgentPet folder is byte-identical, with the same entries, after the migration.
+- `sprites: built-in dragon (atlas timed out ...)`: the personal skin image is in ~/Downloads and the new bundle id has no Downloads access yet. The built-in dragon stayed and launch was not blocked, as designed. Sunny re-grants (README).
+
+Exercised on macOS by hand: nothing clicked. Calendar and Launch at Login were not re-granted; Launch at Login stays off.
+
+### Not done
+- No push: see the push rule; the history scan comes first.
+- The repo folder is not renamed, as the spec says.

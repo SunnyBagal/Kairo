@@ -1,4 +1,4 @@
-# AgentPet contracts (v1.7)
+# Kairo contracts (v1.7)
 
 Owner: **Artu 1 (t2v)**. Only Artu 1 edits this file. Need a change? Ask under "Artu 1" in HANDOFF.md.
 Every lane reads this before coding. Code must match these shapes exactly. JSON keys are camelCase.
@@ -9,19 +9,19 @@ Four agents. No Devin lane. Only edit what your lane owns; requests go in HANDOF
 
 | Lane | Agent | Owns |
 |---|---|---|
-| Artu 1 | Claude (t2v) | `Package.swift`, `CONTRACTS.md`, `HANDOFF.md`, `README.md`, `Sources/PetCore/**`, `Sources/pet/**`, `Sources/PetApp/main.swift`, `Sources/PetApp/AppDelegate.swift`, `Tests/PetCoreTests/Fixtures/codexbar/**`, `Tests/PetCoreTests/CostTests.swift`, `scripts/fake-codexbar`, `docs/claude-two-accounts.md`, phase gate |
-| Bunny (UI) | claudeb | `Sources/PetApp/**` except the two Artu 1 files and `Resources/` (pet window, animation player, speech bubble, usage panel) |
-| Codex (review + tests) | Codex | `Tests/PetCoreTests/**` except `Fixtures/codexbar/` and `CostTests.swift` (Artu 1, Codex may extend); review notes under `## Codex review` in HANDOFF.md |
-| Grok (art, sound, producers) | Grok | `scripts/gen-*`, `Sources/PetApp/Resources/sprites/**`, `Sources/PetApp/Resources/sounds/**`, `producers/**` (Phase 2) |
+| Artu 1 | Claude (t2v) | `Package.swift`, `CONTRACTS.md`, `HANDOFF.md`, `README.md`, `Sources/KairoCore/**`, `Sources/kairo/**`, `Sources/KairoApp/main.swift`, `Sources/KairoApp/AppDelegate.swift`, `Tests/KairoCoreTests/Fixtures/codexbar/**`, `Tests/KairoCoreTests/CostTests.swift`, `scripts/fake-codexbar`, `docs/claude-two-accounts.md`, phase gate |
+| Bunny (UI) | claudeb | `Sources/KairoApp/**` except the two Artu 1 files and `Resources/` (pet window, animation player, speech bubble, usage panel) |
+| Codex (review + tests) | Codex | `Tests/KairoCoreTests/**` except `Fixtures/codexbar/` and `CostTests.swift` (Artu 1, Codex may extend); review notes under `## Codex review` in HANDOFF.md |
+| Grok (art, sound, producers) | Grok | `scripts/gen-*`, `Sources/KairoApp/Resources/sprites/**`, `Sources/KairoApp/Resources/sounds/**`, `producers/**` (Phase 2) |
 
 ## 1. Package (Package.swift)
 
 | Target | Kind | Depends on | Notes |
 |---|---|---|---|
-| `PetCore` | library | none | contracts, event bus, alert engine, usage parsing, persistence, socket. No AppKit/SwiftUI import. |
-| `PetApp` | executable | PetCore | AppKit + SwiftUI, accessory app (no Dock icon), resources in `Sources/PetApp/Resources` |
-| `pet` | executable | PetCore | CLI |
-| `PetCoreTests` | test | PetCore | swift-testing. Fixtures in `Tests/PetCoreTests/Fixtures` |
+| `KairoCore` | library | none | contracts, event bus, alert engine, usage parsing, persistence, socket. No AppKit/SwiftUI import. |
+| `KairoApp` | executable | KairoCore | AppKit + SwiftUI, accessory app (no Dock icon), resources in `Sources/KairoApp/Resources` |
+| `kairo` | executable | KairoCore | CLI |
+| `KairoCoreTests` | test | KairoCore | swift-testing. Fixtures in `Tests/KairoCoreTests/Fixtures` |
 
 ## 2. PetEvent
 
@@ -33,7 +33,7 @@ Everything the pet reacts to is a PetEvent: producer notifications and internal 
   "type": "agent.done",
   "source": "claude-code",
   "title": "Claude Code finished",
-  "body": "agent-pet: 42 tests green",
+  "body": "example: 42 tests green",
   "anim": "celebrate",
   "priority": "normal",
   "dedupeKey": "claude-code:session-abc:done",
@@ -43,9 +43,9 @@ Everything the pet reacts to is a PetEvent: producer notifications and internal 
 
 | Field | Type | Required | Rule |
 |---|---|---|---|
-| `id` | string | yes | UUID string. `pet notify` generates one if the caller gives none. |
+| `id` | string | yes | UUID string. `kairo notify` generates one if the caller gives none. |
 | `type` | string | yes | Dotted, lowercase. Known: `usage.alert`, `agent.done`, `agent.waiting`, `ci.result`, `review.requested`, `deploy.result`, `calendar.next`, `pomodoro.tick`, `notify` (generic). Unknown types are shown as `notify`. |
-| `source` | enum | yes | v1.3: `claude` \| `codex` \| `github` \| `railway` \| `usage` \| `cli`; v1.6 adds `calendar` (reminders). `usage` is reserved for the app's own usage alerts; `cli` is the default for manual `pet notify`. The server still accepts any `[a-z0-9-]{1,32}` so older clients keep working, and shows unknown sources as `cli`. |
+| `source` | enum | yes | v1.3: `claude` \| `codex` \| `github` \| `railway` \| `usage` \| `cli`; v1.6 adds `calendar` (reminders). `usage` is reserved for the app's own usage alerts; `cli` is the default for manual `kairo notify`. The server still accepts any `[a-z0-9-]{1,32}` so older clients keep working, and shows unknown sources as `cli`. |
 | `title` | string | yes | 1 to 120 chars. Longer is truncated by the server. |
 | `body` | string | yes | 0 to 1000 chars (may be `""`). Longer is truncated. |
 | `anim` | enum | yes | `idle` \| `alert` \| `roar` \| `celebrate` \| `sleep` \| `wake` |
@@ -123,7 +123,7 @@ Binary: env `CODEXBAR_PATH`, else `/opt/homebrew/bin/codexbar`, `/usr/local/bin/
 A reading is `fresh` only with positive evidence: the invocation exited 0 (or only benign all-accounts errors), the entry is not marked cached/stale (`stale`, `cached`, `isStale`, source containing `cache` or `codexbar-app`), `updatedAt` is present, not more than 5 min in the future and at most 15 min old, and any `ageSeconds` is at most 15 min.
 Accounts with no valid email and no valid org id get `accountId: "unidentified"`: shown, never alerted. Keys with resetsAt `none` are never pruned (such a window alerts once).
 Only providers with `enabled` (default true) are fetched. Each invocation runs in parallel with its own 20 s timeout and its own error. An `--all-accounts` error containing "does not support token accounts" or "No token accounts configured" is benign and ignored.
-Real output shapes (redacted) are in `Tests/PetCoreTests/Fixtures/codexbar/` (see its README).
+Real output shapes (redacted) are in `Tests/KairoCoreTests/Fixtures/codexbar/` (see its README).
 Fake binary for tests and UI work: `scripts/fake-codexbar` (set `CODEXBAR_PATH` to it and `FAKE_CODEXBAR_DIR` to a folder of `<provider>.json` / `<provider>-all.json`, optional `<provider>[-all].sleep` seconds and `.exit` code). v1.4: `fake-codexbar cost --provider <p>` serves `cost-<p>.json`, or `cost-<p>-<basename of CLAUDE_CONFIG_DIR>.json` when that exists (e.g. `cost-claude-.claude-b.json`); a missing file gives CodexBar's "cost is only supported for ..." error, exit 1.
 
 ## 3b. Cost history (v1.4)
@@ -163,7 +163,7 @@ Saved in `<AppSupport>/cost.json` (0600, atomic): `{"version":1,"series":[CostSe
 
 ## 4. Socket protocol
 
-- Path: `<AppSupport>/pet.sock`, Unix domain stream socket, mode 0600, created by PetApp.
+- Path: `<AppSupport>/kairo.sock`, Unix domain stream socket, mode 0600, created by KairoApp.
 - Framing: one UTF-8 JSON object per line, LF-terminated, max 64 KiB per request line; ack lines may be up to 1 MiB (v1.4, cost history). Unterminated frames get no reply. `v` other than 1: `ok:false`.
 - The app only ever unlinks a stale path that is a socket owned by the user; a regular file at the path makes startup fail.
 - Per connection: the client sends one request line, the server writes one ack line, then closes.
@@ -192,34 +192,34 @@ Ack (always a single line):
 {"v":1,"ok":true,"op":"ping"}
 {"v":1,"ok":false,"error":"bad request: missing title"}
 ```
-`status.sprites` (v1.6, optional): `skin` `builtin|atlas`, `state` `builtin|loading|loaded|failed|timedOut`, `name`, `reason` (no file contents, basenames only). The atlas loads off the main thread with a 3 s limit; on failure the built-in dragon stays. `pet status` prints it as one line.
+`status.sprites` (v1.6, optional): `skin` `builtin|atlas`, `state` `builtin|loading|loaded|failed|timedOut`, `name`, `reason` (no file contents, basenames only). The atlas loads off the main thread with a 3 s limit; on failure the built-in dragon stays. `kairo status` prints it as one line.
 Unknown `op` or invalid event: `ok:false` with a short error. The server never closes without a line unless the client sent nothing within 2 s.
 
-## 5. `pet` CLI
+## 5. `kairo` CLI
 
 ```
-pet notify --title TEXT [--body TEXT] [--source NAME] [--type TYPE] [--anim ANIM]
+kairo notify --title TEXT [--body TEXT] [--source NAME] [--type TYPE] [--anim ANIM]
            [--priority low|normal|high] [--dedupe-key KEY] [--ttl SECONDS] [--id UUID]
-pet status [--json]
-pet usage --json
-pet cost [--json]
-pet pomodoro start [WORK] [BREAK]     (v1.6; minutes, also work=50 break=10; defaults from config)
-pet pomodoro stop
-pet pomodoro status [--json]
-pet calendar [--json]
-pet --help
+kairo status [--json]
+kairo usage --json
+kairo cost [--json]
+kairo pomodoro start [WORK] [BREAK]     (v1.6; minutes, also work=50 break=10; defaults from config)
+kairo pomodoro stop
+kairo pomodoro status [--json]
+kairo calendar [--json]
+kairo --help
 ```
 Defaults: `--source cli`, `--type notify`, `--anim alert`, `--priority normal`, `--body ""`.
 `--source` must be one of `claude|codex|github|railway|usage|cli` (v1.3); anything else prints a warning on stderr and is sent as `cli`. `--dedupe-key KEY` and `--ttl SECONDS` set `dedupeKey` / `ttlSeconds`.
 - Connect timeout 500 ms; the whole exchange is capped at 1 s. **Exit code is always 0**, for bad flags too (message on stderr).
-- App not running (no socket, refused, timeout): `notify` spawns `/usr/bin/osascript -e 'display notification "<body>" with title "AgentPet: <title>"'` detached and exits without waiting. Strings escaped for AppleScript.
-- `status`: prints `AgentPet: running ...` or `AgentPet: not running`. `--json` prints the status object or `{"running":false}`.
+- App not running (no socket, refused, timeout): `notify` spawns `/usr/bin/osascript -e 'display notification "<body>" with title "Kairo: <title>"'` detached and exits without waiting. Strings escaped for AppleScript.
+- `status`: prints `Kairo: running ...` or `Kairo: not running`. `--json` prints the status object or `{"running":false}`.
 - `usage --json`: prints `{"running":true,"readings":[...]}`; if the app is down, reads `state.json` and prints `{"running":false,"readings":[...]}` with every reading's freshness set to `stale`. Never runs codexbar itself.
-- Test hook: if env `AGENTPET_FALLBACK_LOG` is set, the osascript fallback appends the script line to that file instead of running it.
+- Test hook: if env `KAIRO_FALLBACK_LOG` is set, the osascript fallback appends the script line to that file instead of running it.
 
 ## 5b. Producers (Phase 2, v1.3)
 
-Every producer is a small script in `producers/` that calls `pet notify` and nothing else that writes. It must
+Every producer is a small script in `producers/` that calls `kairo notify` and nothing else that writes. It must
 exit 0 fast, never block its caller (Claude Code hooks, Codex notify, cron/launchd you install), and never print
 secrets. Tokens come from existing CLIs (`gh`, `railway`) at run time, never from files in this repo.
 
@@ -231,31 +231,31 @@ secrets. Tokens come from existing CLIs (`gh`, `railway`) at run time, never fro
 | `producers/gh-watch/gh-watch.py` | polled with `gh` (you schedule it) | `github` | `ci.result` | `celebrate` on success, `alert` on failure | `normal`, `high` on failure | `github:<owner/repo>#<pr>:<head sha>:checks` | 86400 |
 | same script | review requested from you | `github` | `review.requested` | `alert` | `normal` | `github:<owner/repo>#<pr>:review` | 86400 |
 | `producers/railway-watch` (not built: needs Sunny's Railway login decision) | polled with `railway` CLI (you schedule it) | `railway` | `deploy.result` | `celebrate` on success, `alert` on failure | `normal`, `high` on failure | `railway:<service>:<deployment id>` | 86400 |
-| (inside PetApp) | usage refresh | `usage` | `usage.alert` | `roar` | `high` | see section 2 | 3600 |
+| (inside KairoApp) | usage refresh | `usage` | `usage.alert` | `roar` | `high` | see section 2 | 3600 |
 
-- Titles name the project, bodies say what happened in one line: `agent-pet: PR #12 checks passed`.
+- Titles name the project, bodies say what happened in one line: `example: PR #12 checks passed`.
 - Pollers keep their own "already seen" state only under `<AppSupport>/producers/` (JSON, atomic, 0600). The
   `dedupeKey` is the second line of defense.
 - Install snippets (Claude Code hooks JSON, Codex `notify` line, a launchd plist or cron line) go in
   `producers/README.md`. Sunny applies them; no agent edits `~/.claude/settings.json`, `~/.codex/config.toml`, or launchd.
-- Test hook: `PET_BIN` env overrides the `pet` path producers call (default: `pet` on PATH, else the repo's `.build/release/pet`).
+- Test hook: `KAIRO_BIN` (old name `PET_BIN`) env overrides the `kairo` path producers call (default: `kairo` on PATH, else the repo's `.build/release/pet`).
 
 ## 6. Files in Application Support
 
-`AppSupport` = `~/Library/Application Support/AgentPet/`, or env `AGENTPET_HOME` (tests, dev). Directory mode 0700, files written by the app 0600.
-Dev-only env: `AGENTPET_CLAUDE_HOME` (v1.4: home to discover Claude config dirs in; when `AGENTPET_HOME` is set without it, discovery is off so dev and test runs never read the real logins), `AGENTPET_RESOURCES_DIR` (folder with `sprites/` and `sounds/`, UI lane), `CODEXBAR_PATH`, `FAKE_CODEXBAR_DIR`, `FAKE_CODEXBAR_FRESH`, `AGENTPET_FALLBACK_LOG`.
+`AppSupport` = `~/Library/Application Support/Kairo/`, or env `KAIRO_HOME` (tests, dev). Directory mode 0700, files written by the app 0600.
+Dev-only env: `KAIRO_CLAUDE_HOME` (v1.4: home to discover Claude config dirs in; when `KAIRO_HOME` is set without it, discovery is off so dev and test runs never read the real logins), `KAIRO_RESOURCES_DIR` (folder with `sprites/` and `sounds/`, UI lane), `CODEXBAR_PATH`, `FAKE_CODEXBAR_DIR`, `FAKE_CODEXBAR_FRESH`, `KAIRO_FALLBACK_LOG`.
 UI-only preferences (pet position, mute) live in UserDefaults, not AppSupport.
 
 ```
 AppSupport/
-  pet.sock        socket (PetApp)
-  config.json     user config; PetApp writes a default only if missing, never overwrites
-  state.json      PetApp state, atomic write (temp file in same dir + rename)
+  kairo.sock        socket (KairoApp)
+  config.json     user config; KairoApp writes a default only if missing, never overwrites
+  state.json      KairoApp state, atomic write (temp file in same dir + rename)
   cost.json       v1.4 cost history (section 3b), atomic, 0600
   pomodoro.json   v1.6 running timer (section 10); absent = stopped. 0600, atomic
   calendar.json   v1.6 reminder ledger (section 11): occurrence keys + minutes -> fired time. No titles. 0600, atomic
-  logs/agentpet.log   one line per accepted socket event: time, id, source, type, anim, priority, duplicate.
-                      No title or body. 0600, rotated at 1 MB to agentpet.log.1
+  logs/kairo.log   one line per accepted socket event: time, id, source, type, anim, priority, duplicate.
+                      No title or body. 0600, rotated at 1 MB to kairo.log.1
 ```
 
 config.json (every key optional):
@@ -302,7 +302,7 @@ A corrupt state.json is renamed to `state.json.corrupt` and the app starts empty
 ## 7. Sprites and sound
 
 ```
-Sources/PetApp/Resources/
+Sources/KairoApp/Resources/
   sprites/<state>/NN.png     state = idle|alert|roar|celebrate|sleep|wake (same names as PetEvent.anim)
   sounds/roar.wav
 ```
@@ -312,41 +312,72 @@ Sources/PetApp/Resources/
 - `roar.wav`: 16-bit PCM mono 44.1 kHz, at most 2 s, peak at or below -1 dBFS.
 - The bundled fallback uses artwork generated by the project. A personal skin can be selected by `<AppSupport>/sprite-atlas.json`, which describes a local image grid and maps each state to its original frames. The app reads and slices the image in memory. Personal skin images stay outside the app bundle.
 
-## 8. In-app event flow (PetApp)
+## 8. In-app event flow (KairoApp)
 
 `PetServer (socket) -> EventBus -> PetController -> pet window (anim + bubble) / panel`
 `UsageMonitor (timer) -> readings -> panel; alert batch -> one PetEvent usage.alert -> EventBus`
-The app is the only writer of `state.json` and the only listener on `pet.sock`.
+The app is the only writer of `state.json` and the only listener on `kairo.sock`.
 
 ## 10. Pomodoro (v1.6)
 
-`PomodoroMonitor` in PetCore owns the timer; the app runs it, `pet pomodoro` drives it over the socket (op `pomodoro`). Start: work phase of `work` minutes (CLI value, else `config.pomodoro.work`), then a `break`, alternating until `stop`. State is saved in `pomodoro.json` on every change, so a restart resumes it. With the app down, `pet pomodoro status` reads the file; `start`/`stop` print "not running" and change nothing.
+`PomodoroMonitor` in KairoCore owns the timer; the app runs it, `kairo pomodoro` drives it over the socket (op `pomodoro`). Start: work phase of `work` minutes (CLI value, else `config.pomodoro.work`), then a `break`, alternating until `stop`. State is saved in `pomodoro.json` on every change, so a restart resumes it. With the app down, `kairo pomodoro status` reads the file; `start`/`stop` print "not running" and change nothing.
 Events, one per phase end: `{"type":"pomodoro.tick","source":"cli","title":"Pomodoro: break time" | "Pomodoro: back to work","anim":"alert","priority":"high","dedupeKey":"pomodoro:<session start ms>:<completed work>:work-end|break-end","ttlSeconds":3600}`. Priority high = the UI's alert sound (Glass), anim alert = never roar. A phase that ended more than 120 s ago (app was down) is rolled forward silently. The UI gets `{running, phase, endsAt, ...}` on start, each phase change, stop, and once at launch.
 
 ## 11. Calendar: next event and reminders (v1.6)
 
-`NextEventMonitor` in PetCore, EventKit, **read-only** (authorization, `predicateForEvents`, `events(matching:)`; never saves or removes). Every 30 s, if `calendar.enabled`: non-all-day events starting in the next 12 h, all calendars. Reminders at each `calendar.reminderMinutes` before start, **once per occurrence** (dedupe key = event id + start time): `{"type":"calendar.next","source":"calendar","title":"In 15 min: <event title>","body":"HH:mm to HH:mm","anim":"alert","priority":"normal" (15) | "high" (<= 5 min),"dedupeKey":"calendar:<event id>:<start epoch s>:<minutes>","ttlSeconds":3600}`. Only the closest due reminder fires; a reminder whose time passed while the app was down is not sent late. The ledger (`calendar.json`) holds ids, start times and minutes only, pruned 2 days after start. Event titles never go to logs or files; they are shown by the pet and returned on the local socket (op `calendar`). The UI gets the next event `{title, startsAt, endsAt}` or null.
-**Permission.** EventKit needs `NSCalendarsFullAccessUsageDescription` in the app's Info.plist; the bare `.build/release/PetApp` has none, so it reports `authorization "noUsageString"` and never asks (asking without it would crash). `scripts/make-app` builds `dist/AgentPet.app` (bundle id `local.agentpet.app`, ad-hoc signed, LSUIElement, usage string) for that. `authorization`: `notDetermined | denied | restricted | writeOnly | fullAccess | noUsageString`; only `fullAccess` reads events. The app asks once per launch when not determined.
+`NextEventMonitor` in KairoCore, EventKit, **read-only** (authorization, `predicateForEvents`, `events(matching:)`; never saves or removes). Every 30 s, if `calendar.enabled`: non-all-day events starting in the next 12 h, all calendars. Reminders at each `calendar.reminderMinutes` before start, **once per occurrence** (dedupe key = event id + start time): `{"type":"calendar.next","source":"calendar","title":"In 15 min: <event title>","body":"HH:mm to HH:mm","anim":"alert","priority":"normal" (15) | "high" (<= 5 min),"dedupeKey":"calendar:<event id>:<start epoch s>:<minutes>","ttlSeconds":3600}`. Only the closest due reminder fires; a reminder whose time passed while the app was down is not sent late. The ledger (`calendar.json`) holds ids, start times and minutes only, pruned 2 days after start. Event titles never go to logs or files; they are shown by the pet and returned on the local socket (op `calendar`). The UI gets the next event `{title, startsAt, endsAt}` or null.
+**Permission.** EventKit needs `NSCalendarsFullAccessUsageDescription` in the app's Info.plist; the bare `.build/release/KairoApp` has none, so it reports `authorization "noUsageString"` and never asks (asking without it would crash). `scripts/make-app` builds `dist/Kairo.app` (bundle id `local.agentpet.app`, ad-hoc signed, LSUIElement, usage string) for that. `authorization`: `notDetermined | denied | restricted | writeOnly | fullAccess | noUsageString`; only `fullAccess` reads events. The app asks once per launch when not determined.
 
-## 12. App bundle and install (v1.7, AgentPet v0.1.1)
+## 12. App bundle and install (v1.7, v0.1.1; names updated by section 13)
 
-- **`scripts/make-app`** builds `dist/AgentPet.app`:
-  - bundle id `com.sunnybagal.agentpet`, LSUIElement, LSMultipleInstancesProhibited, calendar usage strings;
+- **`scripts/make-app`** builds `dist/Kairo.app`:
+  - bundle id `com.sunnybagal.kairo`, LSUIElement, LSMultipleInstancesProhibited, calendar usage strings;
   - `CFBundleShortVersionString` from the git tag (`v0.1.1` -> `0.1.1`), `CFBundleVersion` = commit count;
-  - `Contents/MacOS/{PetApp,pet}`, `Contents/Resources/AgentPet_PetApp.bundle` (sprites, sounds), `Contents/Resources/producers`;
-  - ad-hoc signed, inner `pet` first.
+  - `Contents/MacOS/{KairoApp,kairo}` plus a relative `pet` symlink to `kairo` (one release), `Contents/Resources/Kairo_KairoApp.bundle` (sprites, sounds), `Contents/Resources/producers`;
+  - ad-hoc signed, inner `kairo` first.
   Nothing at runtime refers to the repo or `.build`.
 - **`scripts/install-app`**:
-  - quits the installed app (by bundle id), replaces `~/Applications/AgentPet.app` and removes the `dist` copy;
-  - links `~/.local/bin/pet` to `Contents/MacOS/pet` (an existing non-symlink file is left alone), then relaunches.
+  - quits the installed app (by bundle id), replaces `~/Applications/Kairo.app` and removes the `dist` copy;
+  - links `~/.local/bin/kairo` and `~/.local/bin/pet` to `Contents/MacOS/kairo` (an existing non-symlink file is left alone), then relaunches.
   No sudo, never `/Applications`, never another app.
-- **Version:** `agentPetVersion` is the bundle's short version, else the source default.
+- **Version:** `kairoVersion` is the bundle's short version, else the source default.
 - **codexbar lookup:** `CODEXBAR_PATH` (dev and tests), then `codexbarPath` in config.json, then PATH, then `/opt/homebrew/bin/codexbar`, `/usr/local/bin/codexbar`. Resolved on every run.
 - **Single instance:**
   - Launching again while it runs gives a LaunchServices reopen, so the app shows the pet and opens the panel.
   - A second process (for example a dev binary) sends op `show` to the running pet and quits before creating any UI.
-- **Launch at Login:** `SMAppService.mainApp`, toggled from the menu bar item only. Off by default. Unavailable (greyed out) outside AgentPet.app.
-- **Producers:** `PET_BIN`, then `~/.local/bin/pet`, then `pet` on PATH. Never a `.build` path. The snippets run the bundled copies with `python3 -B`, so no `__pycache__` is written into the signed app.
+- **Launch at Login:** `SMAppService.mainApp`, toggled from the menu bar item only. Off by default. Unavailable (greyed out) outside Kairo.app.
+- **Producers:** `PET_BIN`, then `~/.local/bin/kairo`, then `kairo` on PATH. Never a `.build` path. The snippets run the bundled copies with `python3 -B`, so no `__pycache__` is written into the signed app.
+
+## 13. Rename to Kairo (v0.1.2)
+
+AgentPet is now **Kairo**. Contract shapes (PetEvent, UsageReading, CostSeries, socket ops, flags) are unchanged; this section only renames. Swift type names (`PetPaths`, `PetEvent`, `PetController`, ...) stay as they are.
+
+| What | AgentPet (up to v0.1.1) | Kairo (v0.1.2) |
+|---|---|---|
+| App | `~/Applications/AgentPet.app`, bundle id `com.sunnybagal.agentpet` | `~/Applications/Kairo.app`, bundle id `com.sunnybagal.kairo`, display name Kairo |
+| Swift products / targets | `PetCore`, `PetApp`, `pet`, `PetCoreTests`, `PetAppTests` | `KairoCore`, `KairoApp`, `kairo`, `KairoCoreTests`, `KairoAppTests` |
+| Resource bundle | `AgentPet_PetApp.bundle` | `Kairo_KairoApp.bundle` |
+| CLI | `pet`, `~/.local/bin/pet` | `kairo`, `~/.local/bin/kairo`. `pet` stays as an alias for one release: `Contents/MacOS/pet` is a relative symlink to `kairo`, and install-app links `~/.local/bin/pet` too |
+| Data folder | `~/Library/Application Support/AgentPet` | `~/Library/Application Support/Kairo` |
+| Socket | `<data>/pet.sock` | `<data>/kairo.sock` |
+| Event log | `logs/agentpet.log` | `logs/kairo.log` |
+| Env vars | `AGENTPET_HOME`, `_CLAUDE_HOME`, `_FALLBACK_LOG`, `_TIMING_FILE`, `_RESOURCES_DIR`, `_VERSION` | `KAIRO_*` with the same suffixes, read first; the `AGENTPET_*` names still work for one release (`KairoEnv.value`) |
+| Producers binary | `PET_BIN` | `KAIRO_BIN`, then `PET_BIN`; then `~/.local/bin/kairo`, `~/.local/bin/pet`, `kairo` / `pet` on PATH |
+| gh-watch launchd label | `com.agentpet.gh-watch` | `com.kairo.gh-watch` (unload the old one by hand if it was installed) |
+| UserDefaults keys | `AgentPet.*` in the old app's domain | `Kairo.*` in the new domain: pet position, mute, chart metric, hidden and paused start fresh |
+
+**Migration** (`LegacyMigration`, KairoCore). At the top of app launch, before the single-instance check and before anything reads the paths, and only without a `KAIRO_HOME` / `AGENTPET_HOME` override:
+- runs only if the Kairo folder has no `config.json` and no `.migrated-from-agentpet` marker, and the AgentPet folder exists;
+- copies every regular file and subfolder (config, state, cost, pomodoro, calendar, `sprite-atlas.json`, `logs/`, `producers/`), never sockets or symlinks, never over an existing Kairo file; files keep their owner mode bits, folders are 0700;
+- byte-compares each copy; on any failure it removes only what it created and the app starts on defaults (logged);
+- writes `.migrated-from-agentpet` (ISO timestamp only);
+- **never writes to, moves or deletes anything in the AgentPet folder.**
+
+**Upgrade window.** `kairo` uses `<Kairo>/kairo.sock`. Only if that file does not exist (an instant failure, so the 1 s budget holds) and no home override is set, it sends to `<AgentPet>/pet.sock` instead, so an AgentPet still running gets events while you upgrade.
+
+**install-app** quits both apps (bundle ids `com.sunnybagal.kairo` and `com.sunnybagal.agentpet`), installs `~/Applications/Kairo.app`, removes exactly `~/Applications/AgentPet.app` (exact-path guard; the AgentPet data folder is kept), and links `~/.local/bin/kairo` and `~/.local/bin/pet`.
+
+**Re-grant after the rename** (new bundle id): Calendar access, Launch at Login (an AgentPet login item belongs to the old app; remove it in System Settings > General > Login Items), and any Downloads access the personal sprite skin needed.
 
 ## 9. Secrets
 No tokens, cookies, or real emails in logs, fixtures, tests, or commits. Fixtures use `personal@example.com` and `work@example.com`.

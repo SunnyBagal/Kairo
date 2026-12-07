@@ -1,6 +1,6 @@
 # CodexBar menu card, for Bunny
 
-Read-only notes from a clone of [steipete/CodexBar](https://github.com/steipete/CodexBar) at `fb5adb1` (changelog head for 0.85.1), checked out at `/tmp/codexbar-ref`. That tree is not part of agent-pet. Line numbers are from that commit.
+Read-only notes from a clone of [steipete/CodexBar](https://github.com/steipete/CodexBar) at `fb5adb1` (changelog head for 0.85.1), checked out at `/tmp/codexbar-ref`. That tree is not part of this repo. Line numbers are from that commit.
 
 CodexBar is a menu-bar app. The card Sunny means is the rich `NSMenu` row, not the widget and not the settings panes.
 
@@ -152,15 +152,15 @@ Under the chart, a one-line caption and up to 4 model rows (`maxVisibleDetailLin
 
 ## What Bunny can reuse
 
-AgentPet’s panel already has the small version of this (`Sources/PetApp/UI/UsagePanel.swift`): one `MiniBar` per account (286–298, 6 pt capsules, threshold green/orange/red), a percent column, a window tag, and `UsageFormat.countdown` (45–54). CodexBar’s card is the larger version of the same idea.
+Kairo’s panel already has the small version of this (`Sources/KairoApp/UI/UsagePanel.swift`): one `MiniBar` per account (286–298, 6 pt capsules, threshold green/orange/red), a percent column, a window tag, and `UsageFormat.countdown` (45–54). CodexBar’s card is the larger version of the same idea.
 
 Worth taking as a layout, reimplemented against `UsageAccountRow`:
 
-- Two meters per account, session then weekly, instead of one primary bar. AgentPet already stores both windows; the panel only draws `row.primary` (`UsageRowView` 147–182). The tooltip already lists every window (225–231).
+- Two meters per account, session then weekly, instead of one primary bar. Kairo already stores both windows; the panel only draws `row.primary` (`UsageRowView` 147–182). The tooltip already lists every window (225–231).
 - Put the window name and the percent on the left (`Session 72%`) and the countdown on the right (`Resets in 3h 12m`), `.monospacedDigit()`, footnote, secondary. Drop the separate `5h` / `wk` tag column. CodexBar does not say `5h` on the Claude or Codex title.
-- Keep AgentPet’s threshold colors on the fill. CodexBar’s fill is the provider brand color, which is a different meaning (whose account, not how close to the alert).
+- Keep Kairo’s threshold colors on the fill. CodexBar’s fill is the provider brand color, which is a different meaning (whose account, not how close to the alert).
 - A 6 pt capsule is already what both apps use. The pace stripe, quota ticks, and work-day ticks are optional and depend on CodexBar’s pace model. Skip them unless the pet grows that data.
-- The daily chart belongs under the usage list, or behind one row, not inside the pet sprite. Height 130, bar width ratio 0.7, y ticks at 0 / mid / max, yellow tip on the peak day, segmented `Token` / `Cost` at the trailing edge. AgentPet does not have daily cost series in the panel model today, so the chart waits on data.
+- The daily chart belongs under the usage list, or behind one row, not inside the pet sprite. Height 130, bar width ratio 0.7, y ticks at 0 / mid / max, yellow tip on the peak day, segmented `Token` / `Cost` at the trailing edge. Kairo does not have daily cost series in the panel model today, so the chart waits on data.
 
 Do not paste the views. They take `UsageProvider`, `RateWindow`, and `CostUsageDailyReport` from CodexBarCore.
 
@@ -180,4 +180,4 @@ The notice and the license text have to travel with any substantial copy. These 
 
 Sizes, the 0.7 bar ratio, and the RGB triples above are measurements. Reimplementing a capsule and a Swift Charts bar chart from those numbers does not need the license notice. Copying a brand icon does.
 
-AgentPet’s dragon stays original. Do not import CodexBar icons.
+Kairo’s dragon stays original. Do not import CodexBar icons.

@@ -1,61 +1,84 @@
 #!/bin/sh
-# Installs AgentPet for this user only. Owner: Artu 1. CONTRACTS.md section 12.
-#   1. builds dist/AgentPet.app (scripts/make-app)
-#   2. quits a running AgentPet, replaces ~/Applications/AgentPet.app, relaunches it
-#   3. links ~/.local/bin/pet to the CLI inside the app
+# Installs Kairo for this user only. CONTRACTS.md sections 12 and 13.
+#   1. builds dist/Kairo.app (scripts/make-app)
+#   2. quits a running Kairo and a running AgentPet (the old name), replaces ~/Applications/Kairo.app,
+#      removes ONLY ~/Applications/AgentPet.app (the v0.1.1 install), relaunches Kairo
+#   3. links ~/.local/bin/kairo, and ~/.local/bin/pet (old name, one release), to the CLI inside the app
 # No sudo. Never touches /Applications or any other app. Re-run it to upgrade.
+# Data: on first launch Kairo copies ~/Library/Application Support/AgentPet into .../Kairo (the old folder
+# is never changed or deleted).
 # Does NOT turn on Launch at Login (use the menu bar item) and does NOT edit any agent's settings.
 set -eu
 here=$(cd "$(dirname "$0")/.." && pwd)
 dest_dir="$HOME/Applications"
-dest="$dest_dir/AgentPet.app"
+dest="$dest_dir/Kairo.app"
+old_app="$dest_dir/AgentPet.app"
 link_dir="$HOME/.local/bin"
-link="$link_dir/pet"
-bundle_id=com.sunnybagal.agentpet
+bundle_id=com.sunnybagal.kairo
+old_bundle_id=com.sunnybagal.agentpet
+lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 
 say() { echo "install-app: $*"; }
 
 "$here/scripts/make-app" >/dev/null
-src="$here/dist/AgentPet.app"
-[ -x "$src/Contents/MacOS/PetApp" ] || { say "build failed, nothing changed"; exit 1; }
+src="$here/dist/Kairo.app"
+[ -x "$src/Contents/MacOS/KairoApp" ] || { say "build failed, nothing changed"; exit 1; }
 
-# Quit the installed app (by bundle id), then wait for it to go.
-if pgrep -f "$dest/Contents/MacOS/PetApp" >/dev/null 2>&1; then
-    osascript -e "tell application id \"$bundle_id\" to quit" >/dev/null 2>&1 || true
-    i=0
-    while pgrep -f "$dest/Contents/MacOS/PetApp" >/dev/null 2>&1 && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
-    if pgrep -f "$dest/Contents/MacOS/PetApp" >/dev/null 2>&1; then
-        pkill -f "$dest/Contents/MacOS/PetApp" || true
-        sleep 0.5
+# quit_app <bundle id> <executable path>: polite quit, then wait, then a kill as the last resort.
+quit_app() {
+    if pgrep -f "$2" >/dev/null 2>&1; then
+        osascript -e "tell application id \"$1\" to quit" >/dev/null 2>&1 || true
+        i=0
+        while pgrep -f "$2" >/dev/null 2>&1 && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done
+        if pgrep -f "$2" >/dev/null 2>&1; then
+            pkill -f "$2" || true
+            sleep 0.5
+        fi
+        say "quit the running $(basename "$(dirname "$(dirname "$(dirname "$2")")")")"
     fi
-    say "quit the running AgentPet"
-fi
+}
+quit_app "$bundle_id" "$dest/Contents/MacOS/KairoApp"
+quit_app "$old_bundle_id" "$old_app/Contents/MacOS/PetApp"
 
 mkdir -p "$dest_dir"
-case "$dest" in "$HOME/Applications/AgentPet.app") ;; *) say "refusing unexpected destination $dest"; exit 1 ;; esac
+case "$dest" in "$HOME/Applications/Kairo.app") ;; *) say "refusing unexpected destination $dest"; exit 1 ;; esac
 [ -e "$dest" ] && { rm -rf "$dest"; say "removed old $dest"; }
 ditto "$src" "$dest"
 codesign --verify --strict --deep "$dest"
 # Drop the build copy so Spotlight offers only the installed app.
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u "$src" >/dev/null 2>&1 || true
+"$lsregister" -u "$src" >/dev/null 2>&1 || true
 rm -rf "$src"
 version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$dest/Contents/Info.plist")
 say "installed $dest (version $version)"
-# Tell LaunchServices/Spotlight about it now rather than at the next scan.
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dest" >/dev/null 2>&1 || true
+"$lsregister" -f "$dest" >/dev/null 2>&1 || true
+
+# Upgrade from v0.1.1: remove exactly ~/Applications/AgentPet.app, nothing else.
+case "$old_app" in
+    "$HOME/Applications/AgentPet.app")
+        if [ -d "$old_app" ]; then
+            "$lsregister" -u "$old_app" >/dev/null 2>&1 || true
+            rm -rf "$old_app"
+            say "removed the old $old_app (its data folder is kept)"
+        fi ;;
+    *) say "refusing to remove unexpected path $old_app" ;;
+esac
 
 mkdir -p "$link_dir"
-if [ -e "$link" ] && [ ! -L "$link" ]; then
-    say "NOT linking: $link exists and is not a symlink (left alone)"
-else
-    ln -sfn "$dest/Contents/MacOS/pet" "$link"
-    say "linked $link -> $dest/Contents/MacOS/pet"
-fi
+for name in kairo pet; do
+    link="$link_dir/$name"
+    if [ -e "$link" ] && [ ! -L "$link" ]; then
+        say "NOT linking: $link exists and is not a symlink (left alone)"
+    else
+        ln -sfn "$dest/Contents/MacOS/kairo" "$link"
+        say "linked $link -> $dest/Contents/MacOS/kairo"
+    fi
+done
 case ":$PATH:" in *":$link_dir:"*) ;; *) say "note: $link_dir is not on your PATH; add: export PATH=\"\$HOME/.local/bin:\$PATH\"" ;; esac
 
-# A dev build (.build/release/PetApp) holding the socket would make the new app quit at launch.
-dev=$(pgrep -f "/.build/(release|debug)/PetApp$" 2>/dev/null | head -1 || true)
-[ -n "$dev" ] && say "note: a dev PetApp (pid $dev) is running; the installed app will just show that one. Quit it first."
+# A dev build holding the socket would make the new app hand over and quit at launch.
+dev=$(pgrep -f "/.build/(release|debug)/(KairoApp|PetApp)$" 2>/dev/null | head -1 || true)
+[ -n "$dev" ] && say "note: a dev build (pid $dev) is running; the installed app will just show that one. Quit it first."
 
 open "$dest"
-say "launched AgentPet. Launch at Login stays off until you turn it on in the menu bar item."
+say "launched Kairo. Launch at Login stays off until you turn it on in the menu bar item."
+say "note: Calendar access and Launch at Login are tied to the app id and must be granted again for Kairo."

@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 -B /Users/sunny/Applications/AgentPet.app/Contents/Resources/producers/claude-code-hooks/on-event.py",
+            "command": "/usr/bin/python3 -B /Users/sunny/Applications/Kairo.app/Contents/Resources/producers/claude-code-hooks/on-event.py",
             "timeout": 10,
             "async": true
           }
@@ -18,7 +18,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/usr/bin/python3 -B /Users/sunny/Applications/AgentPet.app/Contents/Resources/producers/claude-code-hooks/on-event.py",
+            "command": "/usr/bin/python3 -B /Users/sunny/Applications/Kairo.app/Contents/Resources/producers/claude-code-hooks/on-event.py",
             "timeout": 10,
             "async": true
           }

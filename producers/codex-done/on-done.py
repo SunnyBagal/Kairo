@@ -73,7 +73,7 @@ def main() -> None:
             {
                 "type": "agent-turn-complete",
                 "turn-id": "sample",
-                "cwd": "/Users/sunny/Projects/agent-pet",
+                "cwd": "~/Projects/example",
                 "last-assistant-message": "sample text stays out of the pet body",
             }
         )

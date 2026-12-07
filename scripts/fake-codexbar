@@ -12,7 +12,7 @@
 #   Antigravity: antigravity.json (usage, with extraRateWindows) and cost-antigravity.json are in demo/.
 #   Missing file for a provider without history: CodexBar's "cost is only supported for ..." error, exit 1.
 here=$(cd "$(dirname "$0")" && pwd)
-dir="${FAKE_CODEXBAR_DIR:-$here/../Tests/PetCoreTests/Fixtures/codexbar/demo}"
+dir="${FAKE_CODEXBAR_DIR:-$here/../Tests/KairoCoreTests/Fixtures/codexbar/demo}"
 provider=""; all=""; mode=""
 while [ $# -gt 0 ]; do
   case "$1" in

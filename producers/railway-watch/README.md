@@ -26,6 +26,6 @@ I do not know the Railway project or service ids, so I would be guessing.
 
 ## Not done, on purpose
 
-No watcher script. No plist. Nothing under Application Support. CONTRACTS.md v1.3 would have the script call `pet notify` with source `railway`, type `deploy.result`, dedupe key `railway:<service>:<deployment id>`, ttl 86400, celebrate/normal on success and alert/high on failure.
+No watcher script. No plist. Nothing under Application Support. CONTRACTS.md v1.3 would have the script call `kairo notify` with source `railway`, type `deploy.result`, dedupe key `railway:<service>:<deployment id>`, ttl 86400, celebrate/normal on success and alert/high on failure.
 
 Ask: may I use a Railway token you already have (you export `RAILWAY_TOKEN` or `RAILWAY_API_TOKEN` yourself), and which project and service names are Linea and Recall? I will not run `railway login` and I will not write the token into the repo or into Application Support.

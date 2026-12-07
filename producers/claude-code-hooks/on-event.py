@@ -84,7 +84,7 @@ def main() -> None:
                     "hook_event_name": "Notification",
                     "notification_type": "permission_prompt",
                     "session_id": "sample",
-                    "cwd": "/Users/sunny/Projects/agent-pet",
+                    "cwd": "~/Projects/example",
                 }
             )
         else:
@@ -92,7 +92,7 @@ def main() -> None:
                 {
                     "hook_event_name": "Stop",
                     "session_id": "sample",
-                    "cwd": "/Users/sunny/Projects/agent-pet",
+                    "cwd": "~/Projects/example",
                 }
             )
         return

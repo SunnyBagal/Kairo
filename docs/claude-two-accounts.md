@@ -1,7 +1,7 @@
 # Add a second Claude account (Claude Work) to CodexBar
 
-AgentPet only reads CodexBar. To see Claude Work, CodexBar itself must know the second account.
-You make these edits yourself. AgentPet and its agents never write to the CodexBar config.
+Kairo only reads CodexBar. To see Claude Work, CodexBar itself must know the second account.
+You make these edits yourself. Kairo and its agents never write to the CodexBar config.
 
 ## Sources
 I checked the steps against these CodexBar docs (steipete/CodexBar, branch `main`), read on 2026-12-07:
@@ -50,7 +50,7 @@ That command writes the provider-level `cookieHeader` and switches Claude to man
      }
    }
    ```
-   Use the Work email as `label`. `--account <label>` matches on it, and AgentPet maps labels by email.
+   Use the Work email as `label`. `--account <label>` matches on it, and Kairo maps labels by email.
    If `tokenAccounts` already exists, append to `accounts` instead.
 
 5. **Cookie source.** `claude.md` says to "set Claude cookies to Manual" for manual token accounts: CodexBar → Preferences → Providers → Claude → Cookie source → Manual. This step is the one most likely to affect your Personal account, so do it last and check the result (step 6). If Personal stops showing up, set it back to Automatic. The docs don't say whether a sessionKey token account needs this or whether it already stays "in manual cookie mode" by itself.
@@ -65,11 +65,11 @@ That command writes the provider-level `cookieHeader` and switches Claude to man
    ```
    `codexbar config dump` redacts secrets unless you pass `--show-secrets`. Don't pass it.
 
-7. **Label it in AgentPet** in `~/Library/Application Support/AgentPet/config.json`:
+7. **Label it in Kairo** in `~/Library/Application Support/Kairo/config.json`:
    ```json
    { "labels": { "personal@yourmail.com": "Personal", "work@yourcompany.com": "Work" } }
    ```
-   The next refresh (within 5 min, or Refresh in the panel) shows "Claude Personal" and "Claude Work". AgentPet already runs `--all-accounts` for Claude and merges it with the plain run, so an account that appears in both shows up once.
+   The next refresh (within 5 min, or Refresh in the panel) shows "Claude Personal" and "Claude Work". Kairo already runs `--all-accounts` for Claude and merges it with the plain run, so an account that appears in both shows up once.
 
 ## Undo
 Quit CodexBar, `cp -p` the backup back over `~/.config/codexbar/config.json`, and set Cookie source back to Automatic.
@@ -77,4 +77,4 @@ Quit CodexBar, `cp -p` the backup back over `~/.config/codexbar/config.json`, an
 ## Not documented by CodexBar (checked, unanswered)
 - A Claude-specific `tokenAccounts` example, and whether `label` must be unique.
 - Whether Manual cookie source is required for token accounts or only recommended.
-- Whether `--account-index` is 0- or 1-based. AgentPet doesn't use it.
+- Whether `--account-index` is 0- or 1-based. Kairo doesn't use it.

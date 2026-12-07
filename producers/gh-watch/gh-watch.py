@@ -3,7 +3,7 @@
 
 State (no tokens) is <AppSupport>/producers/gh-watch.json, atomic, mode 0600.
 The first run records what is already true and does not notify.
-Later runs call `pet notify` only when something new happens.
+Later runs call `kairo notify` only when something new happens.
 
 CONTRACTS.md v1.3:
   source github
@@ -14,7 +14,7 @@ CONTRACTS.md v1.3:
 One checks event per commit. A later flip on that same sha is swallowed by the
 dedupe key for a day. That is the contract.
 
-`python3 gh-watch.py --self-test` checks the diff with fake rollups. No gh, no pet.
+`python3 gh-watch.py --self-test` checks the diff with fake rollups. No gh, no kairo.
 """
 
 from __future__ import annotations
@@ -41,10 +41,11 @@ OK = {"SUCCESS", "SKIPPED", "NEUTRAL", "PASSED"}
 
 
 def app_support() -> Path:
-    override = os.environ.get("AGENTPET_HOME", "").strip()
-    if override:
-        return Path(override)
-    return Path.home() / "Library" / "Application Support" / "AgentPet"
+    for var in ("KAIRO_HOME", "AGENTPET_HOME"):  # AGENTPET_HOME: old name, one release
+        override = os.environ.get(var, "").strip()
+        if override:
+            return Path(override)
+    return Path.home() / "Library" / "Application Support" / "Kairo"
 
 
 def state_path() -> Path:
@@ -243,25 +244,25 @@ def send_sample(kind: str) -> None:
     """One canned pet notify. Does not call gh and does not write state."""
     if kind == "review":
         notify(
-            title="agent-pet",
-            body="agent-pet: PR #0 review requested",
+            title="example",
+            body="example: PR #0 review requested",
             source="github",
             type="review.requested",
             anim="alert",
             priority="normal",
-            dedupe_key="github:sample/agent-pet#0:review",
+            dedupe_key="github:sample/example#0:review",
             ttl=86400,
         )
         return
     failed = kind == "failure"
     notify(
-        title="agent-pet",
-        body="agent-pet: PR #0 checks failed" if failed else "agent-pet: PR #0 checks passed",
+        title="example",
+        body="example: PR #0 checks failed" if failed else "example: PR #0 checks passed",
         source="github",
         type="ci.result",
         anim="alert" if failed else "celebrate",
         priority="high" if failed else "normal",
-        dedupe_key="github:sample/agent-pet#0:sample:checks",
+        dedupe_key="github:sample/example#0:sample:checks",
         ttl=86400,
     )
 
@@ -356,26 +357,26 @@ def self_test() -> None:
     assert outcome([{"name": "test", "status": "COMPLETED", "conclusion": "SUCCESS"}]) == "success"
 
     prev: dict = {}
-    assert check_decision(prev, "octo/agent-pet", 12, "abc", success) is None
-    prev["octo/agent-pet#12"] = {"sha": "aaa", "sent": "success"}
-    decision = check_decision(prev, "octo/agent-pet", 12, "abc", success)
+    assert check_decision(prev, "octo/example", 12, "abc", success) is None
+    prev["octo/example#12"] = {"sha": "aaa", "sent": "success"}
+    decision = check_decision(prev, "octo/example", 12, "abc", success)
     assert decision is not None
     assert decision["anim"] == "celebrate"
     assert decision["priority"] == "normal"
-    assert decision["dedupe_key"] == "github:octo/agent-pet#12:abc:checks"
-    assert decision["body"] == "agent-pet: PR #12 checks passed"
-    bad = check_decision(prev, "octo/agent-pet", 12, "abc", failure)
+    assert decision["dedupe_key"] == "github:octo/example#12:abc:checks"
+    assert decision["body"] == "example: PR #12 checks passed"
+    bad = check_decision(prev, "octo/example", 12, "abc", failure)
     assert bad is not None and bad["priority"] == "high" and bad["anim"] == "alert"
-    prev["octo/agent-pet#12"] = {"sha": "abc", "sent": "success"}
-    assert check_decision(prev, "octo/agent-pet", 12, "abc", success) is None
-    assert check_decision(prev, "octo/agent-pet", 12, "abc", pending) is None
+    prev["octo/example#12"] = {"sha": "abc", "sent": "success"}
+    assert check_decision(prev, "octo/example", 12, "abc", success) is None
+    assert check_decision(prev, "octo/example", 12, "abc", pending) is None
     # Same commit, result flipped. Contract keeps one checks event per sha.
-    assert check_decision(prev, "octo/agent-pet", 12, "abc", failure) is None
-    assert review_plan(["octo/agent-pet#1"], ["octo/agent-pet#1", "octo/agent-pet#2"], False) == [
-        "octo/agent-pet#2"
+    assert check_decision(prev, "octo/example", 12, "abc", failure) is None
+    assert review_plan(["octo/example#1"], ["octo/example#1", "octo/example#2"], False) == [
+        "octo/example#2"
     ]
-    assert review_plan(["octo/agent-pet#1"], ["octo/agent-pet#2"], True) == []
-    assert review_plan(["octo/agent-pet#1"], ["octo/agent-pet#1"], False) == []
+    assert review_plan(["octo/example#1"], ["octo/example#2"], True) == []
+    assert review_plan(["octo/example#1"], ["octo/example#1"], False) == []
     print("gh-watch self-test ok")
 
 

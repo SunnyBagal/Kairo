@@ -1,10 +1,10 @@
 # Producers
 
-These scripts call `pet notify` and nothing else that writes, except `gh-watch`, which stores poll state under Application Support. They exit 0. They do not print payloads or tokens.
+These scripts call `kairo notify` and nothing else that writes, except `gh-watch`, which stores poll state under Application Support. They exit 0. They do not print payloads or tokens.
 
-`PET_BIN` overrides the `pet` binary. Otherwise the scripts use `~/.local/bin/pet` (linked by `scripts/install-app`), then `pet` on `PATH`. They never use a `.build` path.
+`PET_BIN` overrides the `kairo` binary. Otherwise the scripts use `~/.local/bin/kairo` (linked by `scripts/install-app`), then `kairo` on `PATH`. They never use a `.build` path.
 
-The snippets run the copies bundled in `~/Applications/AgentPet.app/Contents/Resources/producers` (via `python3 -B`, so no `__pycache__` lands inside the signed app). Install the app first with `scripts/install-app`.
+The snippets run the copies bundled in `~/Applications/Kairo.app/Contents/Resources/producers` (via `python3 -B`, so no `__pycache__` lands inside the signed app). Install the app first with `scripts/install-app`.
 
 Paths match CONTRACTS.md v1.3 section 5b: `producers/claude-code-hooks`, `producers/codex-done`, `producers/gh-watch`, `producers/railway-watch`.
 
@@ -28,7 +28,7 @@ Install, by hand:
 
 1. Merge `settings.snippet.json` into `~/.claude/settings.json`. Merge the `hooks` object. Do not replace the rest of the file.
 2. If Work uses `CLAUDE_CONFIG_DIR`, merge the same snippet into that directory's `settings.json` too.
-3. The command is already absolute (`/usr/bin/python3` and this repo). `async` is true and the timeout is 10 seconds, so Claude does not wait on the pet. `pet notify` itself gives up after about a second.
+3. The command is already absolute (`/usr/bin/python3` and this repo). `async` is true and the timeout is 10 seconds, so Claude does not wait on the pet. `kairo notify` itself gives up after about a second.
 
 This is not a launchd job.
 
@@ -48,9 +48,9 @@ The line has to sit before any `[section]` table. v1.3 specifies this `notify` p
 ## GitHub poller
 
 Script: `gh-watch/gh-watch.py`
-Plist template: `gh-watch/com.agentpet.gh-watch.plist`
+Plist template: `gh-watch/com.kairo.gh-watch.plist`
 
-Uses the `gh` already on this Mac. No token is written. State is `<AppSupport>/producers/gh-watch.json` (or `$AGENTPET_HOME/producers/gh-watch.json`), atomic replace, mode 0600. The directory is mode 0700.
+Uses the `gh` already on this Mac. No token is written. State is `<AppSupport>/producers/gh-watch.json` (or `$KAIRO_HOME/producers/gh-watch.json`), atomic replace, mode 0600. The directory is mode 0700.
 
 - Open PRs authored by `@me`, up to 100, most recently updated: check rollup on `gh pr view`.
 - Open PRs with review requested from `@me`, up to 100, most recently updated.
@@ -63,16 +63,16 @@ Uses the `gh` already on this Mac. No token is written. State is `<AppSupport>/p
 
 Install, by hand. The template is not loaded.
 
-1. Copy `com.agentpet.gh-watch.plist` to `~/Library/LaunchAgents/com.agentpet.gh-watch.plist`.
-2. It already points at the copy inside `~/Applications/AgentPet.app`; nothing to replace.
-3. Load it yourself (`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.agentpet.gh-watch.plist`). Agents do not.
+1. Copy `com.kairo.gh-watch.plist` to `~/Library/LaunchAgents/com.kairo.gh-watch.plist`.
+2. It already points at the copy inside `~/Applications/Kairo.app`; nothing to replace.
+3. Load it yourself (`launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.kairo.gh-watch.plist`). Agents do not.
 
 `StartInterval` is 120 seconds. `RunAtLoad` is false. `PATH` includes `/opt/homebrew/bin` so `gh` resolves under launchd.
 
 Cron, if you prefer that to launchd:
 
 ```cron
-*/2 * * * * PATH=/opt/homebrew/bin:/usr/bin:/bin /usr/bin/python3 -B /Users/sunny/Applications/AgentPet.app/Contents/Resources/producers/gh-watch/gh-watch.py
+*/2 * * * * PATH=/opt/homebrew/bin:/usr/bin:/bin /usr/bin/python3 -B /Users/sunny/Applications/Kairo.app/Contents/Resources/producers/gh-watch/gh-watch.py
 ```
 
 ## Railway
@@ -85,7 +85,7 @@ When that exists, the watcher would use source `railway`, type `deploy.result`, 
 
 ## Sample payloads
 
-Artu 1 can fire one canned event through the real `pet` without a Claude, Codex, or GitHub event. These call `pet notify` for real. The ids are the literal `sample`, so repeats inside the ttl come back as duplicates.
+Artu 1 can fire one canned event through the real `kairo` without a Claude, Codex, or GitHub event. These call `kairo notify` for real. The ids are the literal `sample`, so repeats inside the ttl come back as duplicates.
 
 ```sh
 producers/claude-code-hooks/on-event.py --sample
@@ -96,12 +96,12 @@ producers/gh-watch/gh-watch.py --sample failure
 producers/gh-watch/gh-watch.py --sample review
 ```
 
-`gh-watch.py --self-test` checks the rollup diff with fake data. It does not call `gh` or `pet`.
+`gh-watch.py --self-test` checks the rollup diff with fake data. It does not call `gh` or `kairo`.
 
 There is no Railway sample script. A hand check of the wire shape is:
 
 ```sh
-pet notify --title agent-pet --body "agent-pet: sample deploy failed" \
+kairo notify --title example --body "example: sample deploy failed" \
   --source railway --type deploy.result --anim alert --priority high \
   --dedupe-key "railway:sample:sample" --ttl 86400
 ```
