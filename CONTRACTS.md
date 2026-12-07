@@ -1,0 +1,202 @@
+# AgentPet contracts (v1)
+
+Owner: **Artu 1 (t2v)**. Only Artu 1 edits this file. Need a change? Ask under "Artu 1" in HANDOFF.md.
+Every lane reads this before coding. Code must match these shapes exactly. JSON keys are camelCase.
+
+## 0. Lanes and file ownership
+
+| Lane | Owns |
+|---|---|
+| Artu 1 (t2v) | `Package.swift`, `CONTRACTS.md`, `HANDOFF.md`, `README.md`, `Sources/PetApp/main.swift`, `Sources/PetApp/AppDelegate.swift`, phase verification |
+| Other lanes | as assigned by Sunny. Write `## <lane> (<terminal>)` plus the exact paths you own at the top of your HANDOFF.md section before you edit anything |
+
+Suggested split: PetCore internals (`Sources/PetCore/**`), pet UI (`Sources/PetApp/**` except the two Artu 1 files), `pet` CLI (`Sources/pet/**`), tests (`Tests/**`), art and sound (`scripts/**`, `Sources/PetApp/Resources/**`).
+No third-party Swift packages. Apple frameworks only. Swift 6, swift-tools 6.0, macOS 14+.
+
+## 1. Package (Package.swift)
+
+| Target | Kind | Depends on | Notes |
+|---|---|---|---|
+| `PetCore` | library | none | contracts, event bus, alert engine, usage parsing, persistence, socket. No AppKit/SwiftUI import. |
+| `PetApp` | executable | PetCore | AppKit + SwiftUI, accessory app (no Dock icon), resources in `Sources/PetApp/Resources` |
+| `pet` | executable | PetCore | CLI |
+| `PetCoreTests` | test | PetCore | swift-testing. Fixtures in `Tests/PetCoreTests/Fixtures` |
+
+## 2. PetEvent
+
+Everything the pet reacts to is a PetEvent: producer notifications and internal usage alerts alike.
+
+```json
+{
+  "id": "6F1C2D0E-1B7A-4C55-9E0B-2C1D7A9F0B11",
+  "type": "agent.done",
+  "source": "claude-code",
+  "title": "Claude Code finished",
+  "body": "agent-pet: 42 tests green",
+  "anim": "celebrate",
+  "priority": "normal",
+  "dedupeKey": "claude-code:session-abc:done",
+  "ttlSeconds": 600
+}
+```
+
+| Field | Type | Required | Rule |
+|---|---|---|---|
+| `id` | string | yes | UUID string. `pet notify` generates one if the caller gives none. |
+| `type` | string | yes | Dotted, lowercase. Known: `usage.alert`, `agent.done`, `agent.waiting`, `ci.result`, `review.requested`, `deploy.result`, `calendar.next`, `pomodoro.tick`, `notify` (generic). Unknown types are shown as `notify`. |
+| `source` | string | yes | Short producer name, `[a-z0-9-]{1,32}`: `agentpet`, `claude-code`, `codex`, `github`, `railway`... |
+| `title` | string | yes | 1 to 120 chars. Longer is truncated by the server. |
+| `body` | string | yes | 0 to 1000 chars (may be `""`). Longer is truncated. |
+| `anim` | enum | yes | `idle` \| `alert` \| `roar` \| `celebrate` \| `sleep` \| `wake` |
+| `priority` | enum | yes | `low` \| `normal` \| `high`. `high` also plays the roar sound and stays until clicked. |
+| `dedupeKey` | string | no | If an event with the same `dedupeKey` was accepted within its TTL, the new one is acked with `"duplicate": true` and not shown. |
+| `ttlSeconds` | int | no | Default 300. How long the bubble may be queued/shown and how long `dedupeKey` is remembered. 1 to 86400. |
+
+Usage alerts are PetEvents with `type: "usage.alert"`, `source: "agentpet"`, `anim: "roar"`, `priority: "high"`,
+`title: "Usage limit"`, `body` = the crossing messages joined by `\n`, one per line, and
+`dedupeKey` = the alert keys of the batch, sorted and joined by `,`. One refresh's crossings = ONE event = one roar.
+
+## 3. UsageReading
+
+One reading = one account x one rate window.
+
+```json
+{
+  "provider": "claude",
+  "accountId": "work@example.com",
+  "label": "Claude Work",
+  "windowKind": "5h",
+  "usedPercent": 94,
+  "resetsAt": "2026-12-07T17:00:00Z",
+  "fetchedAt": "2026-12-07T15:32:20Z",
+  "freshness": "fresh",
+  "errorMessage": null
+}
+```
+
+| Field | Type | Rule |
+|---|---|---|
+| `provider` | string | CodexBar provider id: `claude`, `codex`, `gemini`, `grok`, `devin` (others allowed). |
+| `accountId` | string | Lowercased email if known, else `org:<accountOrganization>`, else `default`. Never a token. `unknown` only on error rows with no account ever seen. |
+| `label` | string | Display name: `"<Provider> <local label>"` when `config.labels` maps the email (case-insensitive), else `"<Provider>"`; if two accounts of one provider would share a name, append ` (<email local part>)`. |
+| `windowKind` | string | From CodexBar `windowMinutes`: 300 -> `5h`, 10080 -> `weekly`, n*1440 -> `<n>d`, n*60 -> `<n>h`, else `<n>m`. No minutes: the CodexBar slot (`primary`/`secondary`/`tertiary`). Error rows: `none`. |
+| `usedPercent` | number or null | 0 to 100+. `null` only when no value was ever read. |
+| `resetsAt` | ISO8601 or null | As reported by CodexBar. |
+| `fetchedAt` | ISO8601 | When the value was read. For stale rows this is the time of the last good read ("as of HH:mm"). |
+| `freshness` | enum | `fresh`: read in this refresh, no error, CodexBar `updatedAt` within 15 min. `stale`: last good value restored or carried over (also after restart). `error`: this refresh failed and there is no usable value. |
+| `errorMessage` | string or null | Redacted (no emails, no tokens), max 240 chars. Set on `error` rows and on `stale` rows when the latest fetch failed. |
+
+### Alert rules (bound to UsageReading)
+- Alert key = `provider|accountId|windowKind|resetsAt` with resetsAt floored to the minute as `yyyy-MM-ddTHH:mmZ` (UTC), or `none`.
+- A reading alerts iff `freshness == fresh` AND `usedPercent >= threshold` AND `resetsAt` is null or in the future AND its key has never fired.
+- Fires on the first such reading, including jumps (89 -> 94). Same key again: silent. New resetsAt: new key, eligible again.
+- Same account from several CodexBar invocations (e.g. plain + `--all-accounts`) is merged first: one account, one alert.
+- Message per crossing: `"<label> has used <floor(usedPercent)>% of its <window> limit"`, window = `5-hour`, `weekly`, `<n>-day`, `<n>-hour`, `<n>-minute`.
+  Example: `Claude Work has used 94% of its 5-hour limit`.
+- Fired keys are persisted before the event is shown, and pruned 8 days after their resetsAt.
+
+### Usage source
+CodexBar CLI only: `codexbar usage --format json --provider <id>`, plus a second separate invocation with `--all-accounts` for providers with `allAccounts: true`.
+Binary: env `CODEXBAR_PATH`, else `/opt/homebrew/bin/codexbar`, `/usr/local/bin/codexbar`, PATH.
+Each invocation runs in parallel with its own 20 s timeout and its own error. An `--all-accounts` error containing "does not support token accounts" or "No token accounts configured" is benign and ignored.
+Real output shapes (redacted) are in `Tests/PetCoreTests/Fixtures/`.
+
+## 4. Socket protocol
+
+- Path: `<AppSupport>/pet.sock`, Unix domain stream socket, mode 0600, created by PetApp.
+- Framing: one UTF-8 JSON object per line, LF-terminated, max 64 KiB per line.
+- Per connection: the client sends one request line, the server writes one ack line, then closes.
+- The server must ack within 200 ms of receiving a line. Work happens after the ack.
+
+Requests:
+```json
+{"v":1,"op":"event","event":{ PetEvent }}
+{"v":1,"op":"status"}
+{"v":1,"op":"usage"}
+{"v":1,"op":"ping"}
+```
+
+Ack (always a single line):
+```json
+{"v":1,"ok":true,"op":"event","id":"<event id>","duplicate":false}
+{"v":1,"ok":true,"op":"status","status":{"version":"0.1.0","pid":123,"uptimeSeconds":42,"lastRefresh":"2026-12-07T15:32:20Z","accounts":4,"threshold":90}}
+{"v":1,"ok":true,"op":"usage","readings":[ UsageReading, ... ]}
+{"v":1,"ok":true,"op":"ping"}
+{"v":1,"ok":false,"error":"bad request: missing title"}
+```
+Unknown `op` or invalid event: `ok:false` with a short error. The server never closes without a line unless the client sent nothing within 2 s.
+
+## 5. `pet` CLI
+
+```
+pet notify --title TEXT [--body TEXT] [--source NAME] [--type TYPE] [--anim ANIM]
+           [--priority low|normal|high] [--dedupe-key KEY] [--ttl SECONDS] [--id UUID]
+pet status [--json]
+pet usage --json
+pet --help
+```
+Defaults: `--source cli`, `--type notify`, `--anim alert`, `--priority normal`, `--body ""`.
+- Connect timeout 500 ms; the whole exchange is capped at 1 s. **Exit code is always 0**, for bad flags too (message on stderr).
+- App not running (no socket, refused, timeout): `notify` spawns `/usr/bin/osascript -e 'display notification "<body>" with title "AgentPet: <title>"'` detached and exits without waiting. Strings escaped for AppleScript.
+- `status`: prints `AgentPet: running ...` or `AgentPet: not running`. `--json` prints the status object or `{"running":false}`.
+- `usage --json`: prints `{"running":true,"readings":[...]}`; if the app is down, reads `state.json` and prints `{"running":false,"readings":[...]}` with every reading's freshness set to `stale`. Never runs codexbar itself.
+- Test hook: if env `AGENTPET_FALLBACK_LOG` is set, the osascript fallback appends the script line to that file instead of running it.
+
+## 6. Files in Application Support
+
+`AppSupport` = `~/Library/Application Support/AgentPet/`, or env `AGENTPET_HOME` (tests, dev). Directory mode 0700.
+
+```
+AppSupport/
+  pet.sock        socket (PetApp)
+  config.json     user config; PetApp writes a default only if missing, never overwrites
+  state.json      PetApp state, atomic write (temp file in same dir + rename)
+  logs/agentpet.log   optional, redacted, rotated at 1 MB
+```
+
+config.json (every key optional):
+```json
+{
+  "threshold": 90,
+  "refreshSeconds": 300,
+  "labels": { "personal@example.com": "Personal", "work@example.com": "Work" },
+  "providers": [
+    {"id": "claude", "allAccounts": true},
+    {"id": "codex", "allAccounts": true},
+    {"id": "gemini"}, {"id": "grok"}, {"id": "devin"}
+  ]
+}
+```
+
+state.json:
+```json
+{
+  "version": 1,
+  "firedAlerts": { "claude|work@example.com|5h|2026-12-07T17:00Z": "2026-12-07T15:32:20Z" },
+  "lastGood": [ UsageReading, ... ],
+  "lastRefresh": "2026-12-07T15:32:20Z"
+}
+```
+A corrupt state.json is renamed to `state.json.corrupt` and the app starts empty. Nothing is ever written to `~/.claude`, `~/.codex`, `~/.gemini`, `~/.codexbar` or the Keychain.
+
+## 7. Sprites and sound
+
+```
+Sources/PetApp/Resources/
+  sprites/<state>/NN.png     state = idle|alert|roar|celebrate|sleep|wake (same names as PetEvent.anim)
+  sounds/roar.wav
+```
+- `NN` = two-digit frame number from `00`, contiguous. At least 1 frame per state; idle needs at least 4.
+- PNG, 256x256, RGBA, transparent background, the dragon centered with its feet on y = 232.
+- Playback 8 fps. `idle` and `sleep` loop; `alert`, `roar`, `celebrate`, `wake` play once, then go back to `idle`.
+- `roar.wav`: 16-bit PCM mono 44.1 kHz, at most 2 s, peak at or below -1 dBFS.
+- All frames and sounds come from our own scripts in `scripts/` (e.g. `scripts/gen-sprites.swift`, `scripts/gen-roar.swift`). The dragon is original and must not resemble any franchise character. No downloaded assets.
+
+## 8. In-app event flow (PetApp)
+
+`PetServer (socket) -> EventBus -> PetController -> pet window (anim + bubble) / panel`
+`UsageMonitor (timer) -> readings -> panel; alert batch -> one PetEvent usage.alert -> EventBus`
+The app is the only writer of `state.json` and the only listener on `pet.sock`.
+
+## 9. Secrets
+No tokens, cookies, or real emails in logs, fixtures, tests, or commits. Fixtures use `personal@example.com` and `work@example.com`.
