@@ -19,6 +19,21 @@ public enum UsageEngine {
         public var alertEvent: PetEvent?
     }
 
+    /// Panel badge for data that went stale, typically because a token expired inside the read-only sandbox
+    /// and only the CodexBar app can refresh it (Phase 2 decision 4).
+    public static let staleOpenCodexBar = "stale, open CodexBar"
+
+    /// Error text for a stale row: auth-looking errors become "stale, open CodexBar: <error>".
+    static func staleReason(_ error: String?) -> String? {
+        guard let error else { return nil }
+        let e = error.lowercased()
+        let auth = ["expired", "unauthorized", "401", "403", "token", "sign in", "log in", "login", "session", "credential", "auth"]
+        return auth.contains(where: e.contains) ? "\(staleOpenCodexBar): \(error)" : error
+    }
+
+    /// No-reset windows re-arm only after a fresh reading below threshold minus this margin.
+    public static let rearmMargin: Double = 10
+
     // MARK: keys, messages, labels
 
     public static func alertKey(provider: String, accountId: String, windowKind: String, resetsAt: Date?) -> String {
@@ -120,13 +135,38 @@ public enum UsageEngine {
 
     // MARK: run
 
-    public static func run(previous: PetState, results: [FetchResult], config: PetConfig, now: Date) -> Output {
+    /// Learns org -> email aliases and rewrites org-only accounts to their email identity.
+    static func applyAliases(_ results: [FetchResult], known: [String: String]) -> ([FetchResult], [String: String]) {
+        var aliases = known
+        for r in results {
+            for a in r.accounts {
+                if let email = a.email, let org = a.orgId { aliases["\(a.provider)|org:\(org)"] = email }
+            }
+        }
+        let rewritten = results.map { r -> FetchResult in
+            var r = r
+            r.accounts = r.accounts.map { a in
+                var a = a
+                if a.email == nil, let email = aliases["\(a.provider)|\(a.accountId)"] {
+                    a.accountId = email
+                    a.email = email
+                }
+                return a
+            }
+            return r
+        }
+        return (rewritten, aliases)
+    }
+
+    public static func run(previous: PetState, results rawResults: [FetchResult], config: PetConfig, now: Date) -> Output {
         let maxAge = config.maxReadingAgeSeconds
+        let (results, aliases) = applyAliases(rawResults, known: previous.aliases ?? [:])
         let merged = merge(results, now: now, maxAge: maxAge)
         let enabled = config.enabledProviders.map(\.id)
         let fetchedProviders = Set(results.map(\.provider))
         var state = previous
         state.lastRefresh = now
+        state.aliases = aliases.isEmpty ? nil : aliases
 
         var providerErrors: [String: [String]] = [:]
         for r in results where !r.errors.isEmpty { providerErrors[r.provider, default: []].append(contentsOf: r.errors) }
@@ -143,12 +183,19 @@ public enum UsageEngine {
         let names = labels(for: accountList, config: config)
 
         // Alerts: fresh, numeric, >= threshold, reset in the future, key never fired.
+        // Windows with no resetsAt are edge-triggered on key "...|none": a fresh reading >= threshold fires and
+        // disarms (key stored); only a fresh reading < threshold - rearmMargin re-arms (key removed). Persisted.
         var crossings: [Crossing] = []
         for m in merged.values where m.accountId != RawAccount.unidentified {
             let label = names[m.key] ?? ProviderNames.display(m.provider)
-            for w in m.windows.values where w.fresh && w.usedPercent >= config.threshold {
-                if let reset = w.resetsAt, reset <= now { continue }
+            for w in m.windows.values where w.fresh {
                 let key = alertKey(provider: m.provider, accountId: m.accountId, windowKind: w.kind, resetsAt: w.resetsAt)
+                if w.resetsAt == nil, w.usedPercent < config.threshold - rearmMargin {
+                    state.firedAlerts[key] = nil  // re-arm
+                    continue
+                }
+                guard w.usedPercent >= config.threshold else { continue }
+                if let reset = w.resetsAt, reset <= now { continue }
                 guard state.firedAlerts[key] == nil else { continue }
                 state.firedAlerts[key] = now
                 let reading = UsageReading(provider: m.provider, accountId: m.accountId, label: label, windowKind: w.kind,
@@ -159,8 +206,7 @@ public enum UsageEngine {
         }
         crossings.sort { ($0.reading.label, WindowKind.sortRank($0.reading.windowKind)) < ($1.reading.label, WindowKind.sortRank($1.reading.windowKind)) }
 
-        // Prune fired keys 8 days after their reset. Keys without a reset ("none") are never pruned, so such a
-        // window alerts at most once.
+        // Prune fired keys 8 days after their reset. Edge-trigger keys ("none") are only removed by re-arming.
         state.firedAlerts = state.firedAlerts.filter { key, _ in
             guard let reset = key.split(separator: "|").last.flatMap({ ISO8601.parseMinute(String($0)) }) else { return true }
             return now.timeIntervalSince(reset) < 8 * 86400
@@ -170,9 +216,9 @@ public enum UsageEngine {
         var readings: [UsageReading] = []
         for m in merged.values {
             let label = names[m.key] ?? ProviderNames.display(m.provider)
-            let ageNote = "reading is older than \(Int(maxAge / 60)) min"
+            let ageNote = staleOpenCodexBar
             for w in m.windows.values {
-                let why = providerErrors[m.provider]?.first ?? ageNote
+                let why = staleReason(providerErrors[m.provider]?.first) ?? ageNote
                 if !w.fresh, var lg = lastGoodByID["\(m.key)|\(w.kind)"] {
                     // Not fresh now: show the last good value with its original time and the current error.
                     lg.label = label
@@ -193,13 +239,13 @@ public enum UsageEngine {
                     provider: m.provider, accountId: m.accountId, label: label, windowKind: WindowKind.billing,
                     usedPercent: nil, resetsAt: nil, fetchedAt: m.billingFresh ? now : (m.updatedAt ?? now),
                     freshness: m.billingFresh ? .fresh : .stale, detail: b,
-                    errorMessage: m.billingFresh ? nil : (providerErrors[m.provider]?.first ?? ageNote)))
+                    errorMessage: m.billingFresh ? nil : (staleReason(providerErrors[m.provider]?.first) ?? ageNote)))
             }
         }
         for var r in carried {
             r.label = names[r.accountKey] ?? r.label
             r.freshness = .stale
-            r.errorMessage = providerErrors[r.provider]?.first
+            r.errorMessage = staleReason(providerErrors[r.provider]?.first)
                 ?? (fetchedProviders.contains(r.provider) ? "not returned in last refresh" : "not fetched yet")
             readings.append(r)
         }
@@ -229,7 +275,13 @@ public enum UsageEngine {
         return PetEvent(type: "usage.alert", source: "agentpet", title: "Usage limit",
                         body: crossings.map(\.message).joined(separator: "\n"),
                         anim: .roar, priority: .high,
-                        dedupeKey: crossings.map(\.key).sorted().joined(separator: ","), ttlSeconds: 3600)
+                        dedupeKey: crossings.map { dedupePart($0, now: now) }.sorted().joined(separator: ","), ttlSeconds: 3600)
+    }
+
+    /// Edge-triggered ("|none") crossings can legitimately repeat after re-arming, so their dedupe part carries
+    /// the firing time. Reset-bound keys are unique per window already.
+    static func dedupePart(_ c: Crossing, now: Date) -> String {
+        c.key.hasSuffix("|none") ? "\(c.key)@\(ISO8601.string(now))" : c.key
     }
 
     /// Readings from persisted state only (app start, or `pet usage` with the app down). Never fresh.

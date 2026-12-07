@@ -18,6 +18,8 @@ public struct RawAccount: Sendable, Hashable {
     public var cached: Bool = false
     /// CodexBar's reported age of the data, if any.
     public var ageSeconds: Double? = nil
+    /// Validated organization id, kept even when an email is the account id (used for aliasing).
+    public var orgId: String? = nil
 
     /// Accounts without a validated email or organization id: shown, never alerted.
     public var isIdentified: Bool { accountId != Self.unidentified }
@@ -102,8 +104,10 @@ public enum CodexBarParser {
         }
         let billing = windows.isEmpty ? billingDetail(usage["providerCost"] as? [String: Any]) : nil
         guard !windows.isEmpty || billing != nil else { return nil }
-        return RawAccount(provider: provider, accountId: accountId, email: email, windows: windows,
-                          billingDetail: billing, updatedAt: (usage["updatedAt"] as? String).flatMap(ISO8601.parse))
+        var account = RawAccount(provider: provider, accountId: accountId, email: email, windows: windows,
+                                 billingDetail: billing, updatedAt: (usage["updatedAt"] as? String).flatMap(ISO8601.parse))
+        account.orgId = org
+        return account
     }
 
     /// "USD 42.50 of 50.00 used", or "USD 3.20 used" when there is no limit.

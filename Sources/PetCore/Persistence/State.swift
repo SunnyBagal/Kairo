@@ -26,12 +26,17 @@ public struct PetState: Codable, Sendable, Equatable {
     /// last good reading per account x window (saved as fresh; always shown as stale once restored)
     public var lastGood: [UsageReading]
     public var lastRefresh: Date?
+    /// "provider|org:<id>" -> email, learned from entries that carry both. Lets an org-only source merge with
+    /// the same account seen by email. Optional so older state files still decode.
+    public var aliases: [String: String]?
 
-    public init(firedAlerts: [String: Date] = [:], lastGood: [UsageReading] = [], lastRefresh: Date? = nil) {
+    public init(firedAlerts: [String: Date] = [:], lastGood: [UsageReading] = [], lastRefresh: Date? = nil,
+                aliases: [String: String]? = nil) {
         self.version = 1
         self.firedAlerts = firedAlerts
         self.lastGood = lastGood
         self.lastRefresh = lastRefresh
+        self.aliases = aliases
     }
 }
 

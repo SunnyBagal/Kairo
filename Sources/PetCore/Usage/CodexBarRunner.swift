@@ -42,7 +42,11 @@ public struct ProcessRunner: CommandRunner {
             p.terminationHandler = { proc in
                 // Pipes close when the process (and children holding them) exit.
                 collector.waitForBoth(until: deadline)
-                once.resume(RunResult(exitCode: proc.terminationStatus, stdout: collector.out, stderr: collector.err, timedOut: false))
+                if DispatchTime.now() >= deadline {
+                    once.resume(RunResult(exitCode: -1, stdout: Data(), stderr: Data(), timedOut: true))
+                } else {
+                    once.resume(RunResult(exitCode: proc.terminationStatus, stdout: collector.out, stderr: collector.err, timedOut: false))
+                }
             }
             do {
                 try p.run()
@@ -55,12 +59,13 @@ public struct ProcessRunner: CommandRunner {
             collector.start(out: out.fileHandleForReading, err: err.fileHandleForReading)
 
             DispatchQueue.global().asyncAfter(deadline: deadline) {
+                // Claim the timeout outcome first, then signal, so the termination handler cannot win the race.
+                once.resume(RunResult(exitCode: -1, stdout: Data(), stderr: Data(), timedOut: true))
                 if p.isRunning {
                     p.terminate()
                     let pid = p.processIdentifier
                     DispatchQueue.global().asyncAfter(deadline: .now() + 1) { if p.isRunning { kill(pid, SIGKILL) } }
                 }
-                once.resume(RunResult(exitCode: -1, stdout: Data(), stderr: Data(), timedOut: true))
             }
         }
     }
@@ -102,23 +107,43 @@ private final class PipeCollector: @unchecked Sendable {
     func waitForBoth(until deadline: DispatchTime) { _ = group.wait(timeout: deadline) }
 }
 
-/// Read-only launch (CONTRACTS.md section 3): CodexBar runs under sandbox-exec with writes denied to every
-/// agent and CodexBar config directory and the Keychain folder, and with CodexBar's own Keychain access
-/// disabled. Fail-closed: without sandbox-exec, CodexBar is not run.
+/// Read-only launch (CONTRACTS.md section 3). CodexBar runs under sandbox-exec with ALL file writes denied
+/// except temp folders and /dev; agent, CodexBar and Keychain folders (including ones moved by env overrides
+/// such as CODEX_HOME or CODEXBAR_CONFIG) are denied again after that, so they stay read-only even if they live
+/// under a temp folder. CodexBar's own Keychain access is disabled. Fail-closed: no sandbox-exec, no run.
 public enum ReadOnlyLaunch {
     public static let sandboxExec = "/usr/bin/sandbox-exec"
 
-    public static func deniedPaths(home: String) -> [String] {
-        // The sandbox matches real paths: resolve symlinks (e.g. /tmp -> /private/tmp).
-        // Foundation's resolvingSymlinksInPath strips /private, so use realpath(3).
-        let realHome = realpath(home, nil).map { p in defer { free(p) }; return String(cString: p) } ?? home
-        return [".config/codexbar", ".codexbar", ".claude", ".codex", ".gemini", ".cursor", ".grok", "Library/Keychains"]
-            .map { "\(realHome)/\($0)" }
+    static func real(_ path: String) -> String {
+        // Foundation's resolvingSymlinksInPath strips /private, so use realpath(3); fall back for missing paths.
+        if let p = realpath(path, nil) { defer { free(p) }; return String(cString: p) }
+        let parent = (path as NSString).deletingLastPathComponent
+        guard parent != path, !parent.isEmpty else { return path }
+        return (real(parent) as NSString).appendingPathComponent((path as NSString).lastPathComponent)
     }
 
-    public static func profile(home: String) -> String {
-        let paths = deniedPaths(home: home).map { "(subpath \"\($0.replacingOccurrences(of: "\"", with: ""))\")" }.joined(separator: " ")
-        return "(version 1)(allow default)(deny file-write* \(paths))"
+    public static func deniedPaths(home: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> [String] {
+        let h = real(home)
+        var paths = [".config/codexbar", ".codexbar", ".claude", ".codex", ".gemini", ".cursor", ".grok",
+                     "Library/Keychains", "Library/Application Support/CodexBar"].map { "\(h)/\($0)" }
+        for key in ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_HOME", "XDG_CONFIG_HOME"] {
+            if let v = environment[key], v.hasPrefix("/") { paths.append(real(v)) }
+        }
+        if let c = environment["CODEXBAR_CONFIG"], c.hasPrefix("/") { paths.append(real((c as NSString).deletingLastPathComponent)) }
+        return Array(Set(paths)).sorted()
+    }
+
+    public static func allowedWritePaths(environment: [String: String] = ProcessInfo.processInfo.environment) -> [String] {
+        var paths = ["/private/var/folders", "/private/tmp", "/dev"]
+        if let t = environment["TMPDIR"], t.hasPrefix("/") { paths.append(real(t)) }
+        return Array(Set(paths)).sorted()
+    }
+
+    public static func profile(home: String, environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+        func sub(_ ps: [String]) -> String { ps.map { "(subpath \"\($0.replacingOccurrences(of: "\"", with: ""))\")" }.joined(separator: " ") }
+        return "(version 1)(allow default)(deny file-write*)"
+            + "(allow file-write* \(sub(allowedWritePaths(environment: environment))))"
+            + "(deny file-write* \(sub(deniedPaths(home: home, environment: environment))))"
     }
 
     public static func environment(base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
