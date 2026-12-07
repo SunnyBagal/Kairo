@@ -2,13 +2,15 @@
 // Pure value code (no views), so the rules below are testable without a window.
 //
 // Rules (Sunny, Phase 2.5):
-// - Sections in order Claude, Codex, Cursor, Grok, then any other provider by name.
+// - Sections come from the enabled providers list, in config order (Sunny: Claude, Codex, Antigravity,
+//   Grok). Before that list is known: providers present in the data, Claude group always.
 // - Claude is a group with two sub-cards, Personal then Work, plus any other Claude account after them.
 //   A slot is filled by the account whose label ends in "Personal" / "Work". v1.4 `detail: "notSetUp"`
 //   rows (expected account CodexBar does not report yet) draw as "Not set up", not as an error. If no account is labelled
 //   Personal, the first Claude account not labelled Work fills the Personal slot.
 //   An empty Work slot is "not set up"; an empty Personal slot is "no data yet".
-// - One row per quota window: 5-hour, Weekly, then any other window. Billing rows show their detail.
+// - One row per quota window, titled by the reading's windowLabel (5-hour, Weekly, ...). Billing rows
+//   show their detail.
 // - History: a per-account series goes on its account's card. A combined series is never drawn on an
 //   account card: for Claude it becomes one group chart "Claude (both accounts combined)"; for a
 //   provider with exactly one card it goes on that card. Unattributed series get their own labelled
@@ -23,15 +25,6 @@ struct UsageWindowRow: Identifiable, Equatable {
     var title: String {
         if let l = reading.windowLabel?.trimmingCharacters(in: .whitespaces), !l.isEmpty { return l }
         return UsageLayout.windowTitle(reading.windowKind)
-    }
-    /// Window length shown next to the title when the title does not say it ("Session" -> "5-hour").
-    var lengthCaption: String? {
-        let k = reading.windowKind
-        guard k != "none", k != "billing", !["primary", "secondary", "tertiary"].contains(k) else { return nil }
-        let length = UsageLayout.windowTitle(k.components(separatedBy: "-").first ?? k)
-        let t = title.lowercased()
-        if t.contains(length.lowercased()) || (length == "Weekly" && t.contains("week")) { return nil }
-        return length
     }
 }
 
@@ -86,7 +79,8 @@ struct ProviderSection: Identifiable, Equatable {
 }
 
 enum UsageLayout {
-    static let providerOrder = ["claude", "codex", "cursor", "grok"]
+    /// Fallback order when the enabled providers list is not known yet.
+    static let providerOrder = ["claude", "codex", "antigravity", "grok"]
 
     static func providerName(_ id: String) -> String {
         switch id {
@@ -94,6 +88,7 @@ enum UsageLayout {
         case "codex": "Codex"
         case "cursor": "Cursor"
         case "grok": "Grok"
+        case "antigravity": "Antigravity"
         case "gemini": "Gemini"
         default: id.prefix(1).uppercased() + id.dropFirst()
         }
@@ -125,17 +120,17 @@ enum UsageLayout {
         case "primary"?: return 0
         case "secondary"?: return 1
         case "tertiary"?: return 2
-        default: return windowOrder(r.windowKind)
+        default: return windowOrder(r.windowKind)  // "extra" and nil slots
         }
     }
 
     static func windowOrder(_ kind: String) -> Int {
-        switch kind {
-        case "5h": 0
-        case "weekly": 1
-        case "billing": 4
-        default: kind.hasSuffix("tertiary") ? 2 : 3
-        }
+        if kind == "billing" { return 4 }
+        if kind.hasSuffix("tertiary") { return 2 }
+        // Prefix so model-specific extras ("5h-gemini", "weekly-claude-gpt") sort with their length.
+        if kind == "5h" || kind.hasPrefix("5h-") { return 0 }
+        if kind == "weekly" || kind.hasPrefix("weekly-") { return 1 }
+        return 3
     }
 
     /// "Claude Work" -> "Work", "Claude (work)" -> "work", "Claude" -> nil.
@@ -147,13 +142,22 @@ enum UsageLayout {
         return rest.isEmpty ? nil : rest
     }
 
-    static func build(readings: [PetUsageReading], history: [PetCostSeries]) -> [ProviderSection] {
+    /// `enabled`: the config's enabled providers, in config order. Exactly those get a section (an
+    /// enabled provider with no data yet shows "No data yet"); data from any other provider is ignored.
+    /// nil = not known yet: every provider present in the data, Claude group always, fallback order.
+    static func build(readings: [PetUsageReading], history: [PetCostSeries], enabled: [String]? = nil) -> [ProviderSection] {
         let rows = UsageAccountRow.rows(from: readings)
-        var providers = Set(rows.map(\.provider)).union(history.map(\.provider))
-        providers.insert("claude")  // the Claude group always shows (Personal / Work slots)
-        let ordered = providers.sorted { a, b in
-            let ia = providerOrder.firstIndex(of: a) ?? Int.max, ib = providerOrder.firstIndex(of: b) ?? Int.max
-            return ia != ib ? ia < ib : a < b
+        let ordered: [String]
+        if let enabled {
+            var seen = Set<String>()
+            ordered = enabled.map { $0.lowercased() }.filter { seen.insert($0).inserted }
+        } else {
+            var providers = Set(rows.map(\.provider)).union(history.map(\.provider))
+            providers.insert("claude")  // the Claude group always shows (Personal / Work slots)
+            ordered = providers.sorted { a, b in
+                let ia = providerOrder.firstIndex(of: a) ?? Int.max, ib = providerOrder.firstIndex(of: b) ?? Int.max
+                return ia != ib ? ia < ib : a < b
+            }
         }
         return ordered.map { p in
             let pRows = rows.filter { $0.provider == p }
@@ -179,10 +183,10 @@ enum UsageLayout {
                                     windows: [], asOf: nil, freshness: nil, errorMessage: nil, placeholder: .notSetUp,
                                     chart: .none, labelAssumed: assumed)
         }
-        let windows = row.windows
-            .filter { $0.windowKind != "none" }
-            .sorted { windowOrder($0) < windowOrder($1) }
-            .map(UsageWindowRow.init(reading:))
+        // Explicit tiebreak on arrival order: Swift's sort is not documented as stable.
+        let windows = row.windows.filter { $0.windowKind != "none" }.enumerated()
+            .sorted { (windowOrder($0.element), $0.offset) < (windowOrder($1.element), $1.offset) }
+            .map { UsageWindowRow(reading: $0.element) }
         return AccountCardModel(
             id: row.id, provider: row.provider, name: providerName(row.provider), label: label,
             windows: windows, asOf: row.asOf, freshness: row.freshness, errorMessage: row.errorMessage,

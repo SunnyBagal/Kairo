@@ -190,10 +190,15 @@ public enum CodexBarLocator {
 public struct UsageFetcher: Sendable {
     public var runner: CommandRunner
     public var codexbarPath: String?
+    /// Base environment for codexbar (the sandbox adds the keychain switch). Default: this process's. Tests pass
+    /// their own so nothing is shared through setenv.
+    public var environment: [String: String]
 
-    public init(runner: CommandRunner = ProcessRunner(), codexbarPath: String? = CodexBarLocator.path()) {
+    public init(runner: CommandRunner = ProcessRunner(), codexbarPath: String? = CodexBarLocator.path(),
+                environment: [String: String] = ProcessInfo.processInfo.environment) {
         self.runner = runner
         self.codexbarPath = codexbarPath
+        self.environment = environment
     }
 
     public func fetchAll(_ config: PetConfig,
@@ -212,10 +217,12 @@ public struct UsageFetcher: Sendable {
         }
         let timeout = config.fetchTimeoutSeconds
         let runner = self.runner
+        let env = self.environment
         return await withTaskGroup(of: (Int, FetchResult).self) { group in
             for (i, job) in jobs.enumerated() {
                 group.addTask {
-                    let r = await Self.fetchOne(runner: runner, bin: bin, provider: job.0, allAccounts: job.1, timeout: timeout, now: now)
+                    let r = await Self.fetchOne(runner: runner, bin: bin, provider: job.0, allAccounts: job.1, timeout: timeout,
+                                                environment: env, now: now)
                     await onResult?(r)
                     return (i, r)
                 }
@@ -233,17 +240,19 @@ public struct UsageFetcher: Sendable {
     }
 
     static func fetchOne(runner: CommandRunner, bin: String, provider: String, allAccounts: Bool,
-                         timeout: TimeInterval, now: @Sendable () -> Date) async -> FetchResult {
+                         timeout: TimeInterval, environment: [String: String] = ProcessInfo.processInfo.environment,
+                         now: @Sendable () -> Date) async -> FetchResult {
         let start = Date()
         guard FileManager.default.isExecutableFile(atPath: bin) else {
             return FetchResult(provider: provider, allAccounts: allAccounts, accounts: [],
                                errors: ["codexbar not found at \(bin)"], fetchedAt: now(), durationMs: 0, succeeded: false)
         }
-        guard let (exe, args) = ReadOnlyLaunch.wrap(bin: bin, arguments: arguments(provider: provider, allAccounts: allAccounts)) else {
+        guard let (exe, args) = ReadOnlyLaunch.wrap(bin: bin, arguments: arguments(provider: provider, allAccounts: allAccounts),
+                                                    environment: environment) else {
             return FetchResult(provider: provider, allAccounts: allAccounts, accounts: [],
                                errors: ["read-only sandbox unavailable; codexbar not run"], fetchedAt: now(), durationMs: 0)
         }
-        let r = await runner.run(executable: exe, arguments: args, environment: ReadOnlyLaunch.environment(), timeout: timeout)
+        let r = await runner.run(executable: exe, arguments: args, environment: ReadOnlyLaunch.environment(base: environment), timeout: timeout)
         let fetchedAt = now()
         let ms = Int(Date().timeIntervalSince(start) * 1000)
         func result(_ accounts: [RawAccount], _ errors: [String], ok: Bool) -> FetchResult {

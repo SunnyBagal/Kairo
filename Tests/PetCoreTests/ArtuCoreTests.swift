@@ -133,7 +133,10 @@ enum TH {
     }
 
     @Test func providerErrorWithNoAccountIsAnErrorRow() throws {
-        let out = TH.run([TH.result("live-cursor.json", provider: "cursor")])
+        // Cursor is off by default since v1.5; this checks the generic error row with it re-enabled.
+        var cfg = TH.cfg
+        cfg.providers = cfg.providers.map { var p = $0; if p.id == "cursor" { p.enabled = true }; return p }
+        let out = TH.run(PetState(), [TH.result("live-cursor.json", provider: "cursor")], cfg: cfg)
         let r = try #require(out.readings.first)
         #expect(r.provider == "cursor" && r.freshness == .error && r.usedPercent == nil && r.accountId == "unknown")
         #expect(r.errorMessage?.hasPrefix("No Cursor session found") == true)
@@ -275,12 +278,13 @@ enum TH {
     @Test func slowSourceTimesOutAloneAndDoesNotDelayOthers() async throws {
         let ok = String(decoding: TH.fixture("live-codex.json"), as: UTF8.self)
         let d = fakeDir(["codex.json": ok, "claude.json": ok, "claude.sleep": "5"])
-        setenv("FAKE_CODEXBAR_DIR", d.path, 1)
-        defer { unsetenv("FAKE_CODEXBAR_DIR") }
+        // Scoped per test (no process-wide setenv): suites run in parallel.
+        var env = ProcessInfo.processInfo.environment
+        env["FAKE_CODEXBAR_DIR"] = d.path
         var cfg = PetConfig(fetchTimeoutSeconds: 1, providers: [.init(id: "claude"), .init(id: "codex")])
         cfg.fetchTimeoutSeconds = 1
         let start = Date()
-        let results = await UsageFetcher(codexbarPath: TH.fake).fetchAll(cfg)
+        let results = await UsageFetcher(codexbarPath: TH.fake, environment: env).fetchAll(cfg)
         let elapsed = Date().timeIntervalSince(start)
         #expect(elapsed < 3, "took \(elapsed)s")
         let claude = try #require(results.first { $0.provider == "claude" })
@@ -293,9 +297,10 @@ enum TH {
     @Test func allAccountsRunsAsSeparateInvocation() async {
         let d = fakeDir(["claude.json": String(decoding: TH.fixture("claude.json"), as: UTF8.self),
                          "claude-all.json": String(decoding: TH.fixture("claude-all.json"), as: UTF8.self)])
-        setenv("FAKE_CODEXBAR_DIR", d.path, 1)
-        defer { unsetenv("FAKE_CODEXBAR_DIR") }
-        let results = await UsageFetcher(codexbarPath: TH.fake).fetchAll(PetConfig(providers: [.init(id: "claude", allAccounts: true)]))
+        // Scoped per test (no process-wide setenv): suites run in parallel.
+        var env = ProcessInfo.processInfo.environment
+        env["FAKE_CODEXBAR_DIR"] = d.path
+        let results = await UsageFetcher(codexbarPath: TH.fake, environment: env).fetchAll(PetConfig(providers: [.init(id: "claude", allAccounts: true)]))
         #expect(results.map(\.allAccounts) == [false, true])
         #expect(results[1].accounts.count == 2)
     }
@@ -303,7 +308,7 @@ enum TH {
     @Test func disabledProvidersAreNotFetched() async {
         let results = await UsageFetcher(codexbarPath: TH.fake).fetchAll(PetConfig(providers: [.init(id: "gemini", enabled: false), .init(id: "devin", enabled: false)]))
         #expect(results.isEmpty)
-        #expect(PetConfig().enabledProviders.map(\.id) == ["claude", "codex", "cursor", "grok"])
+        #expect(PetConfig().enabledProviders.map(\.id) == ["claude", "codex", "grok", "antigravity"])
     }
 
     @Test func missingBinaryIsAnErrorPerProvider() async {
@@ -315,16 +320,20 @@ enum TH {
         let home = TH.tempDir()
         try #"{"labels":{"work@example.com":"Work","personal@example.com":"Personal"}}"#
             .write(to: home.appendingPathComponent("config.json"), atomically: true, encoding: .utf8)
-        setenv("FAKE_CODEXBAR_FRESH", "1", 1)
-        defer { unsetenv("FAKE_CODEXBAR_FRESH") }
-        let m = UsageMonitor(paths: PetPaths(root: home), fetcher: UsageFetcher(codexbarPath: TH.fake))
+        // Scoped per test (no process-wide setenv): suites run in parallel.
+        var env = ProcessInfo.processInfo.environment
+        env["FAKE_CODEXBAR_FRESH"] = "1"
+        env["FAKE_CODEXBAR_DIR"] = TH.repo.appendingPathComponent("Tests/PetCoreTests/Fixtures/codexbar/demo").path
+        let m = UsageMonitor(paths: PetPaths(root: home), fetcher: UsageFetcher(codexbarPath: TH.fake, environment: env))
         let first = try #require(await m.refresh())
         #expect(first.alertEvent?.body == "Claude Work has used 94% of its 5-hour limit")
-        #expect(first.readings.contains { $0.provider == "cursor" && $0.freshness == .error })
+        // v1.5 defaults: Antigravity on (one unidentified login -> "default"), Cursor off.
+        #expect(first.readings.contains { $0.provider == "antigravity" && $0.accountId == "default" && $0.freshness == .fresh })
+        #expect(!first.readings.contains { $0.provider == "cursor" })
         let second = try #require(await m.refresh())
         #expect(second.alertEvent == nil)
         // State on disk survives a new monitor (restart) and restored readings are stale.
-        let restarted = UsageMonitor(paths: PetPaths(root: home), fetcher: UsageFetcher(codexbarPath: TH.fake))
+        let restarted = UsageMonitor(paths: PetPaths(root: home), fetcher: UsageFetcher(codexbarPath: TH.fake, environment: env))
         #expect(await restarted.readings.allSatisfy { $0.freshness == .stale })
         #expect(await restarted.state.firedAlerts.count == 1)
     }
@@ -337,7 +346,8 @@ enum TH {
         let c = try JSONDecoder().decode(PetConfig.self, from: Data(#"{"threshold":80,"labels":{"w@example.com":"Work"}}"#.utf8))
         #expect(c.threshold == 80 && c.refreshSeconds == 300 && c.fetchTimeoutSeconds == 20)
         #expect(c.label(forEmail: "W@Example.com") == "Work")
-        #expect(c.providers.filter { !$0.enabled }.map(\.id) == ["gemini", "devin"])
+        #expect(c.providers.filter { !$0.enabled }.map(\.id) == ["cursor", "gemini", "devin"])
+        #expect(c.enabledProviders.map(\.id) == ["claude", "codex", "grok", "antigravity"])
     }
 
     @Test func invalidConfigFallsBackAndIsNotOverwritten() throws {

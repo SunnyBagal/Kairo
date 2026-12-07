@@ -9,6 +9,7 @@
 # Missing file: prints a CodexBar-style "No token accounts configured" error and exits 1.
 # `cost` subcommand (CONTRACTS v1.4 section 3b): serves cost-<provider>.json; with CLAUDE_CONFIG_DIR set,
 #   cost-<provider>-<basename of the dir>.json first (e.g. cost-claude-.claude-b.json). .sleep/.exit work the same.
+#   Antigravity: antigravity.json (usage, with extraRateWindows) and cost-antigravity.json are in demo/.
 #   Missing file for a provider without history: CodexBar's "cost is only supported for ..." error, exit 1.
 here=$(cd "$(dirname "$0")" && pwd)
 dir="${FAKE_CODEXBAR_DIR:-$here/../Tests/PetCoreTests/Fixtures/codexbar/demo}"

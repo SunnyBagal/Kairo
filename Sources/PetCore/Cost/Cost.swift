@@ -12,8 +12,13 @@ public struct DailyUsage: Codable, Sendable, Hashable {
     public var outputTokens: Int
     public var cacheReadTokens: Int
     public var cacheCreationTokens: Int
-    /// List-price estimate in USD. nil when CodexBar could not price that day.
+    /// List-price estimate in USD. nil when CodexBar could not price that day: show it as tokens only, never $0.
     public var costUSD: Double?
+    /// v1.5: `priced` (every model priced, or a day without usage), `partial` (some models unpriced: `costUSD` is a
+    /// lower bound), `unpriced` (tokens but no price; `costUSD` null).
+    public var pricing: Pricing = .priced
+
+    public enum Pricing: String, Codable, Sendable { case priced, partial, unpriced }
 
     public init(provider: String, accountId: String?, date: String, totalTokens: Int = 0, inputTokens: Int = 0,
                 outputTokens: Int = 0, cacheReadTokens: Int = 0, cacheCreationTokens: Int = 0, costUSD: Double? = 0) {
@@ -29,7 +34,21 @@ public struct DailyUsage: Codable, Sendable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case provider, accountId, date, totalTokens, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, costUSD
+        case provider, accountId, date, totalTokens, inputTokens, outputTokens, cacheReadTokens, cacheCreationTokens, costUSD, pricing
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        provider = try c.decode(String.self, forKey: .provider)
+        accountId = try c.decodeIfPresent(String.self, forKey: .accountId)
+        date = try c.decode(String.self, forKey: .date)
+        totalTokens = try c.decode(Int.self, forKey: .totalTokens)
+        inputTokens = try c.decode(Int.self, forKey: .inputTokens)
+        outputTokens = try c.decode(Int.self, forKey: .outputTokens)
+        cacheReadTokens = try c.decode(Int.self, forKey: .cacheReadTokens)
+        cacheCreationTokens = try c.decode(Int.self, forKey: .cacheCreationTokens)
+        costUSD = try c.decodeIfPresent(Double.self, forKey: .costUSD)
+        pricing = try c.decodeIfPresent(Pricing.self, forKey: .pricing) ?? (costUSD == nil && totalTokens > 0 ? .unpriced : .priced)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -43,6 +62,7 @@ public struct DailyUsage: Codable, Sendable, Hashable {
         try c.encode(cacheReadTokens, forKey: .cacheReadTokens)
         try c.encode(cacheCreationTokens, forKey: .cacheCreationTokens)
         try c.encode(costUSD, forKey: .costUSD)
+        try c.encode(pricing, forKey: .pricing)
     }
 
     static func + (a: DailyUsage, b: DailyUsage) -> DailyUsage {
@@ -53,6 +73,15 @@ public struct DailyUsage: Codable, Sendable, Hashable {
         r.cacheReadTokens += b.cacheReadTokens
         r.cacheCreationTokens += b.cacheCreationTokens
         r.costUSD = (a.costUSD == nil && b.costUSD == nil) ? nil : (a.costUSD ?? 0) + (b.costUSD ?? 0)
+        let aUsed = a.totalTokens > 0, bUsed = b.totalTokens > 0
+        if a.pricing == .partial || b.pricing == .partial || (aUsed && bUsed && a.pricing != b.pricing)
+            || (aUsed && a.pricing == .unpriced && r.costUSD != nil) || (bUsed && b.pricing == .unpriced && r.costUSD != nil) {
+            r.pricing = .partial
+        } else if r.costUSD == nil && r.totalTokens > 0 {
+            r.pricing = .unpriced
+        } else {
+            r.pricing = .priced
+        }
         return r
     }
 }
@@ -94,6 +123,8 @@ public struct CostSeries: Codable, Sendable, Hashable, Identifiable {
         return priced.isEmpty ? nil : priced.reduce(0, +)
     }
     public var totalTokens: Int { days.reduce(0) { $0 + $1.totalTokens } }
+    /// v1.5: some days with usage are unpriced or partly priced, so `totalCostUSD` is a lower bound (or nil).
+    public var costIsPartial: Bool { days.contains { $0.totalTokens > 0 && $0.pricing != .priced } }
 
     public init(provider: String, accountId: String?, label: String, state: State, attribution: Attribution,
                 days: [DailyUsage] = [], fetchedAt: Date? = nil, errorMessage: String? = nil, sources: [String] = []) {
@@ -110,6 +141,7 @@ public struct CostSeries: Codable, Sendable, Hashable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case provider, accountId, label, state, attribution, days, fetchedAt, errorMessage, sources, totalCostUSD, totalTokens
+        case costIsPartial
     }
 
     public init(from decoder: Decoder) throws {
@@ -138,6 +170,7 @@ public struct CostSeries: Codable, Sendable, Hashable, Identifiable {
         try c.encode(sources, forKey: .sources)
         try c.encode(totalCostUSD, forKey: .totalCostUSD)
         try c.encode(totalTokens, forKey: .totalTokens)
+        try c.encode(costIsPartial, forKey: .costIsPartial)
     }
 }
 
@@ -146,6 +179,9 @@ public enum CostParser {
     public struct Parsed: Sendable, Equatable {
         public var days: [DailyUsage]
         public var error: String?
+        /// v1.5: CodexBar found no local history at all (`historyCoverageIsEstablished: false`, empty `daily`),
+        /// e.g. Antigravity never used or not logged in. Shown as "no history", not as a week of zeros.
+        public var noHistory: Bool = false
     }
 
     static let datePattern = "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
@@ -168,6 +204,9 @@ public enum CostParser {
         guard let daily = entry["daily"] as? [[String: Any]] else {
             return Parsed(days: [], error: "codexbar cost output has no daily list")
         }
+        if daily.isEmpty, (entry["historyCoverageIsEstablished"] as? Bool) == false {
+            return Parsed(days: [], error: nil, noHistory: true)
+        }
         var byDate: [String: DailyUsage] = [:]
         for d in daily {
             guard let date = d["date"] as? String, date.range(of: datePattern, options: .regularExpression) != nil else { continue }
@@ -177,14 +216,29 @@ public enum CostParser {
                 guard let v = num(d[key]), v >= 0, v < 1e15 else { return 0 }
                 return Int(v)
             }
-            let cost = num(d["totalCost"] ?? d["costUSD"]).flatMap { $0 >= 0 && $0 < 1e9 ? $0 : nil }
+            var cost = num(d["totalCost"] ?? d["costUSD"]).flatMap { $0 >= 0 && $0 < 1e9 ? $0 : nil }
             let input = int("inputTokens"), output = int("outputTokens")
             let read = int("cacheReadTokens"), create = int("cacheCreationTokens")
             var total = int("totalTokens")
             if total == 0 { total = input + output + read + create }
-            let row = DailyUsage(provider: provider, accountId: accountId, date: date, totalTokens: total,
+            // Unknown models stay unpriced (Antigravity): a model without a cost, or an unpriced count, makes the
+            // day partial; no priced model at all (or $0 with tokens) makes it unpriced, never $0.
+            let models = (d["modelBreakdowns"] as? [[String: Any]]) ?? []
+            let unpricedModels = models.filter { m in num(m["cost"]) == nil && (num(m["totalTokens"]) ?? 1) > 0 }.count
+            let unpricedCount = (num(d["unpricedRequestCount"]) ?? 0) + (num((d["coverage"] as? [String: Any])?["unpriced"]) ?? 0)
+            var pricing = DailyUsage.Pricing.priced
+            if total > 0 {
+                if cost == nil || (cost == 0 && (unpricedModels > 0 || unpricedCount > 0 || !models.isEmpty && models.allSatisfy { num($0["cost"]) == nil })) {
+                    cost = nil
+                    pricing = .unpriced
+                } else if unpricedModels > 0 || unpricedCount > 0 {
+                    pricing = .partial
+                }
+            }
+            var row = DailyUsage(provider: provider, accountId: accountId, date: date, totalTokens: total,
                                  inputTokens: input, outputTokens: output, cacheReadTokens: read,
                                  cacheCreationTokens: create, costUSD: cost)
+            row.pricing = pricing
             byDate[date] = byDate[date].map { $0 + row } ?? row
         }
         return Parsed(days: byDate.values.sorted { $0.date < $1.date }, error: nil)

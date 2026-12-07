@@ -32,6 +32,18 @@ If a provider token expires, CodexBar can't save a refreshed one from inside the
 Open the CodexBar app (outside the sandbox) so it can refresh its login. The next AgentPet refresh (5 min, or Refresh in the panel) is fresh again.
 Stale readings never alert. The last good value stays visible with "as of HH:mm".
 
+This also applies to Antigravity. Its login lives under `~/.gemini`, which the sandbox keeps read-only. When that token expires, the CodexBar CLI cannot save a refreshed one, so Antigravity rows go stale until the Antigravity or CodexBar app refreshes the login. With no login at all, the CLI hangs instead of printing an error, so the row shows "timed out after 20s".
+
+## Providers
+
+Enabled by default: Claude, Codex, Grok and Antigravity. Cursor is still supported but off. To turn it back on, set `"enabled": true` on its entry in `config.json`.
+
+Antigravity has one local login, and CodexBar sends no identity for it, so it appears as one account and alerts normally. It reports four windows:
+- Gemini 5-hour and Gemini Weekly
+- Claude/GPT 5-hour and Claude/GPT Weekly
+
+A window that hasn't started has no reset time. Rows are titled by length: "5-hour", "Weekly".
+
 ## Claude accounts and cost history
 
 The panel shows every quota window per account: the 5-hour session, weekly, and a third window when CodexBar reports one.
@@ -42,7 +54,9 @@ The panel shows every quota window per account: the 5-hour session, weekly, and 
 - Logs are split by config dir, not by login. If both accounts write to one dir, you get ONE combined Claude series.
 - Grok has no local history and shows "no history".
 - `pet cost` prints the current series.
-- To let it scan, the sandbox lets `codexbar cost` write its own caches under `~/Library/Caches/CodexBar/`. Nothing else becomes writable.
+- **Cost cache (kept on purpose):** `codexbar cost` must write its scan and price caches. Cost runs, and only cost runs, may write under `~/Library/Caches/CodexBar/`, limited to `cost-usage/` and `model-pricing/`. Usage runs get no write access there. Every agent login dir (`~/.claude*`, `~/.codex`, `~/.gemini`, ...), CodexBar's config and the Keychain stay write-denied.
+- Prices are CodexBar's list-price estimates from models.dev. They are cached, so cost history works offline; CodexBar may refresh them over the network. A day using a model with no known price shows tokens only, never $0.
+- Antigravity has cost history. Grok has none ("no history").
 
 ## Rules
 - Usage data comes only from the `codexbar` CLI. CodexBar runs inside a sandbox that denies writes to agent and CodexBar config directories, with Keychain access off. The app is read-only on every account.

@@ -18,14 +18,17 @@ public struct UsageReading: Codable, Sendable, Hashable, Identifiable {
     public var slot: String?
     /// v1.4: CodexBar's own name for the slot (`rateWindowLabels`: "Session", "Weekly"), when it sends one.
     public var slotLabel: String?
+    /// v1.5: model group of an `extraRateWindows` entry ("Gemini", "Claude/GPT"); slot is then "extra".
+    public var windowGroup: String?
 
-    /// v1.4: window name for the panel. CodexBar's `slotLabel` when present, else derived from the kind
-    /// ("5-hour session", "Weekly", "Billing"). Always encoded; ignored on decode.
-    public var windowLabel: String { slotLabel ?? WindowKind.label(windowKind, slot: slot) }
+    /// v1.5: row title. By duration first: 300 min -> "5-hour", 10080 min -> "Weekly" (CodexBar's "Session" becomes
+    /// "5-hour"), with the model group in front when there is one ("Gemini 5-hour"). Any other duration: CodexBar's
+    /// label, else derived ("2-day"). Always encoded; ignored on decode.
+    public var windowLabel: String { WindowKind.label(windowKind, slot: slot, slotLabel: slotLabel, group: windowGroup) }
 
     public init(provider: String, accountId: String, label: String, windowKind: String, usedPercent: Double?,
                 resetsAt: Date?, fetchedAt: Date, freshness: Freshness, detail: String? = nil, errorMessage: String? = nil,
-                slot: String? = nil, slotLabel: String? = nil) {
+                slot: String? = nil, slotLabel: String? = nil, windowGroup: String? = nil) {
         self.provider = provider
         self.accountId = accountId
         self.label = label
@@ -38,6 +41,7 @@ public struct UsageReading: Codable, Sendable, Hashable, Identifiable {
         self.errorMessage = errorMessage
         self.slot = slot
         self.slotLabel = slotLabel
+        self.windowGroup = windowGroup
     }
 
     public var id: String { "\(provider)|\(accountId)|\(windowKind)" }
@@ -47,7 +51,7 @@ public struct UsageReading: Codable, Sendable, Hashable, Identifiable {
     // Explicit coding so nil optionals are written as null (stable shape for producers and the CLI).
     enum CodingKeys: String, CodingKey {
         case provider, accountId, label, windowKind, usedPercent, resetsAt, fetchedAt, freshness, detail, errorMessage
-        case slot, slotLabel, windowLabel
+        case slot, slotLabel, windowGroup, windowLabel
     }
 
     public init(from decoder: Decoder) throws {
@@ -64,6 +68,7 @@ public struct UsageReading: Codable, Sendable, Hashable, Identifiable {
         errorMessage = try c.decodeIfPresent(String.self, forKey: .errorMessage)
         slot = try c.decodeIfPresent(String.self, forKey: .slot)  // windowLabel is derived; ignored on decode
         slotLabel = try c.decodeIfPresent(String.self, forKey: .slotLabel)
+        windowGroup = try c.decodeIfPresent(String.self, forKey: .windowGroup)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -80,6 +85,7 @@ public struct UsageReading: Codable, Sendable, Hashable, Identifiable {
         try c.encode(errorMessage, forKey: .errorMessage)
         try c.encode(slot, forKey: .slot)
         try c.encode(slotLabel, forKey: .slotLabel)
+        try c.encode(windowGroup, forKey: .windowGroup)
         try c.encode(windowLabel, forKey: .windowLabel)
     }
 }
@@ -113,6 +119,24 @@ public enum WindowKind {
 
     /// Panel name for a window: "5-hour session", "Weekly", "2-day", "Billing", "No data"; the CodexBar slot
     /// ("Primary") when there is no duration; " (tertiary)" etc. when two quotas share a duration.
+    /// v1.5 row title (CONTRACTS section 3): duration first, then group, then CodexBar's label.
+    public static func label(_ kind: String, slot: String?, slotLabel: String?, group: String?) -> String {
+        if kind == billing { return "Billing" }
+        if kind == none { return "No data" }
+        let base = kind.split(separator: "-", maxSplits: 1).first.map(String.init) ?? kind
+        let duration: String? = base == "5h" ? "5-hour" : base == "weekly" ? "Weekly" : nil
+        if let d = duration {
+            if let g = group { return "\(g) \(d)" }
+            if base == kind { return d }
+            // Two quotas of one duration without a group: tell them apart by CodexBar's label, else the slot.
+            if let l = slotLabel { return "\(CodexBarParser.groupName(l) ?? l) \(d)" }
+            return label(kind, slot: slot)
+        }
+        if let l = slotLabel { return l }
+        if let g = group { return "\(g) \(label(base, slot: slot))" }
+        return label(kind, slot: slot)
+    }
+
     public static func label(_ kind: String, slot: String?) -> String {
         if kind == billing { return "Billing" }
         if kind == none { return "No data" }
@@ -136,6 +160,9 @@ public enum WindowKind {
 
     /// Sort order for the panel: shortest window first, billing last.
     public static func sortRank(_ kind: String) -> Int {
+        if let dash = kind.firstIndex(of: "-"), kind != billing {
+            return sortRank(String(kind[..<dash]))
+        }
         if kind == "weekly" { return 10080 }
         if kind == billing { return Int.max - 1 }
         if let n = Int(kind.dropLast()) {
@@ -159,6 +186,7 @@ public enum ProviderNames {
         case "gemini": return "Gemini"
         case "grok": return "Grok"
         case "devin": return "Devin"
+        case "antigravity": return "Antigravity"
         default: return id.prefix(1).uppercased() + id.dropFirst()
         }
     }

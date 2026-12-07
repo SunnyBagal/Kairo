@@ -101,6 +101,12 @@ final class PetController {
         if panelWindow.isVisible { refitPanelSoon() }
     }
 
+    /// config.json enabled providers, in config order. The panel builds exactly these cards.
+    func setEnabledProviders(_ ids: [String]) {
+        panelModel.update(enabledProviders: ids)
+        if panelWindow.isVisible { refitPanelSoon() }
+    }
+
     // MARK: History (CONTRACTS v1.4 section 3b)
 
     /// 7-day per-day history for the panel charts. Combined / per-account placement is decided by

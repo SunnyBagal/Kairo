@@ -13,3 +13,11 @@ CodexBar 0.85.0 output fixtures. All emails and ids are redacted.
   `.claude` (default claude, personal), `.claude-b` (claudeb, the second account), `.claude-pro-2` (no usage in 7 days).
   live-cost-cursor.json is the real "No Cursor session" error; live-cost-grok.json the real "cost is only supported" error.
 - demo/cost-*.json: copies served by `fake-codexbar cost`.
+- live-antigravity.json (v1.5): real `codexbar --format json --provider antigravity`, 2026-12-07, through the sandbox.
+  No identity in the output (no email/org). Window ids replaced with window-N. primary = Gemini 5-hour,
+  secondary = Claude/GPT 5-hour (both 300 min), tertiary null; `extraRateWindows` holds Gemini 5-hour (300),
+  Gemini weekly (10080), Claude/GPT 5-hour (300), Claude/GPT weekly (10080). Unused windows report resetsAt 1970-01-01.
+  live-antigravity-all.json: the real --all-accounts error ("No token accounts configured", benign).
+  Not logged in (empty HOME): codexbar printed nothing and hung past 60 s, so there is no fixture; the app's 20 s timeout applies.
+- live-cost-antigravity.json: real `codexbar cost --provider antigravity` (all requests list-price estimates).
+  live-cost-antigravity-nohistory.json: real output with an empty HOME (historyCoverageIsEstablished false, no days).

@@ -11,6 +11,8 @@ final class UsagePanelModel {
     private(set) var readings: [PetUsageReading] = []
     private(set) var history: [PetCostSeries] = []
     private(set) var sections: [ProviderSection] = UsageLayout.build(readings: [], history: [])
+    /// Enabled providers from config.json, in config order. nil until the app passes it.
+    private(set) var enabledProviders: [String]?
     var threshold: Double = 90
     var lastRefresh: Date?
     var isMuted = false
@@ -53,12 +55,16 @@ final class UsagePanelModel {
         if self.lastRefresh != lastRefresh { self.lastRefresh = lastRefresh }
     }
 
+    func update(enabledProviders: [String]?) {
+        if self.enabledProviders != enabledProviders { self.enabledProviders = enabledProviders; rebuild() }
+    }
+
     func update(history: [PetCostSeries]) {
         if self.history != history { self.history = history; rebuild() }
     }
 
     private func rebuild() {
-        let s = UsageLayout.build(readings: readings, history: history)
+        let s = UsageLayout.build(readings: readings, history: history, enabled: enabledProviders)
         if s != sections { sections = s }
     }
 }
@@ -340,9 +346,6 @@ struct WindowRowView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(row.title).font(.system(size: 11, weight: .medium))
-                    if let len = row.lengthCaption {
-                        Text(len).font(.system(size: 10)).foregroundStyle(.tertiary)
-                    }
                     Text(UsageFormat.percent(pct))
                         .font(.system(size: 11, weight: .semibold).monospacedDigit())
                         .foregroundStyle(pct == nil ? Color.secondary : UsageFormat.level(pct, threshold: threshold))

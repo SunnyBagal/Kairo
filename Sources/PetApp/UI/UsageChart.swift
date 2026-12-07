@@ -23,6 +23,10 @@ struct ChartDay: Identifiable, Equatable {
     let cost: Double?
 
     func value(_ m: ChartMetric) -> Double { m == .tokens ? Double(tokens) : (cost ?? 0) }
+
+    /// Used tokens but CodexBar could not price them (e.g. an Antigravity model with no list price).
+    /// In Cost mode such a day shows "tokens only", never a $0 bar.
+    var isTokensOnly: Bool { cost == nil && tokens > 0 }
 }
 
 enum ChartData {
@@ -73,6 +77,8 @@ enum ChartData {
         case "codex": Color(red: 73 / 255, green: 163 / 255, blue: 176 / 255)
         case "grok": Color(red: 16 / 255, green: 163 / 255, blue: 127 / 255)
         case "cursor": Color(red: 245 / 255, green: 78 / 255, blue: 0)
+        // Not a brand colour: a neutral indigo of our own.
+        case "antigravity": Color(red: 0.42, green: 0.45, blue: 0.86)
         default: Color.accentColor
         }
     }
@@ -123,14 +129,19 @@ struct DailyChartView: View {
                 Text(h.date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))
                     .foregroundStyle(.primary)
                 Text("·").foregroundStyle(.tertiary)
-                Text(metric == .cost && h.cost == nil ? "no cost data" : ChartData.format(h.value(metric), metric)
-                     + (metric == .tokens ? " tokens" : ""))
+                Text(metric == .cost && h.isTokensOnly ? "tokens only, \(ChartData.format(Double(h.tokens), .tokens)) tokens"
+                     : metric == .cost && h.cost == nil ? "no usage"
+                     : ChartData.format(h.value(metric), metric) + (metric == .tokens ? " tokens" : ""))
                     .foregroundStyle(.primary)
             } else {
                 Text("Last 7 days").foregroundStyle(.secondary)
                 Text("·").foregroundStyle(.tertiary)
                 Text(ChartData.format(d.reduce(0) { $0 + $1.value(metric) }, metric) + (metric == .tokens ? " tokens" : ""))
                     .foregroundStyle(.secondary)
+                let tokensOnly = d.filter(\.isTokensOnly).count
+                if metric == .cost && tokensOnly > 0 {
+                    Text("· \(tokensOnly) \(tokensOnly == 1 ? "day" : "days") tokens only").foregroundStyle(.tertiary)
+                }
             }
             Spacer(minLength: 0)
         }
@@ -141,9 +152,21 @@ struct DailyChartView: View {
         let color = ChartData.brandColor(series.provider)
         let maxV = d.map { $0.value(metric) }.max() ?? 0
         return Chart(d) { day in
-            BarMark(x: .value("Day", day.date, unit: .day), y: .value(metric.title, day.value(metric)), width: .ratio(0.7))
-                .foregroundStyle(color.opacity(hovered == nil || hovered?.key == day.key ? 1 : 0.45))
-                .cornerRadius(2)
+            if metric == .cost && day.isTokensOnly {
+                // No $0 bar: a zero-height mark that only carries the "tokens only" label.
+                BarMark(x: .value("Day", day.date, unit: .day), y: .value(metric.title, 0), width: .ratio(0.7))
+                    .foregroundStyle(.clear)
+                    .annotation(position: .top, alignment: .center, spacing: 2) {
+                        Text("tokens\nonly")
+                            .font(.system(size: 7, weight: .medium))
+                            .multilineTextAlignment(.center)
+                            .foregroundStyle(color.opacity(hovered == nil || hovered?.key == day.key ? 0.9 : 0.45))
+                    }
+            } else {
+                BarMark(x: .value("Day", day.date, unit: .day), y: .value(metric.title, day.value(metric)), width: .ratio(0.7))
+                    .foregroundStyle(color.opacity(hovered == nil || hovered?.key == day.key ? 1 : 0.45))
+                    .cornerRadius(2)
+            }
         }
         .chartYScale(domain: 0...max(maxV, metric == .cost ? 0.01 : 1))
         // The domain must end after the last day, or the last day's axis label is clipped.

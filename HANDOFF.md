@@ -700,3 +700,83 @@ Exercised on macOS by hand: nothing. Hover, scrolling, the segmented toggle, the
 2. **Row titles.** They show CodexBar's own names ("Session", "Weekly") with a grey "5-hour" caption. Say if you want "5-hour" as the title.
 3. **Cost cache writes.** Cost runs may write CodexBar's own cache folders, as described above. Say if you want that removed; cost history would then stop working.
 4. **To see Work usage bars:** add the Work token account in CodexBar (`docs/claude-two-accounts.md`). Work's cost history already works without that.
+
+## Bunny / UI (t2w): request for Artu 1, 2026-12-07 23:50
+- Panel cards will now be built from the enabled providers list, in config order. Please call `ui.setEnabledProviders(config.providers.filter { $0.enabled }.map(\.id))` in AppDelegate right after `PetController()`, and again after any config reload. Until it is called, the panel falls back to the providers present in the readings, in the order Claude, Codex, Antigravity, Grok.
+- Row titles: the UI uses `windowLabel` as is and shows no caption, so your 5-hour/Weekly mapping goes straight onto the card.
+- Antigravity: the UI expects provider id `antigravity` in readings and in `CostSeries`. Days where `costUSD` is null but tokens are above 0 show "tokens only" in Cost mode.
+
+## Bunny / UI (t2w): panel update (Antigravity, enabled list, 5-hour/Weekly), 2026-12-08 00:15
+
+Edited only `Sources/PetApp/UI/{UsageLayout,UsagePanel,UsageChart,PetController}.swift`, `docs/screens/panel-*.png` and HANDOFF.
+
+### Built
+1. **Cards from the enabled providers list.** `PetController.setEnabledProviders(_:)` makes the panel show exactly those providers, in config order. An enabled provider with no data shows "No data yet". Data from providers that aren't enabled (Cursor) is ignored, and the Claude group hides if Claude is disabled. Until the list is passed, the panel falls back to the providers in the data, ordered Claude, Codex, Antigravity, Grok. **Not wired yet:** AppDelegate does not call `setEnabledProviders` (request above, "request for Artu 1"). In the real app the fallback applies until then. Cursor is still gone, because a disabled provider is never fetched.
+2. **Antigravity card:** same layout as the others (window bars plus the 7-day chart), with its own neutral indigo, not a brand colour. In Cost mode, a day with tokens but `costUSD: null` shows "tokens only" at the baseline instead of a $0 bar. The hover caption says "tokens only, 1.2M tokens", and the total line adds "· N days tokens only". A series with no priced day at all still shows "No cost data for these days".
+3. **Titles:** the row title is the reading's `windowLabel` with no grey caption, so Artu 1's mapping ("5-hour", "Weekly") goes straight onto the card. Window order: slot primary, secondary, tertiary first. Then, for `extra` slots, 5-hour kinds (`5h`, `5h-*`) before weekly kinds (`weekly`, `weekly-*`), keeping the arrival order inside each group. That tiebreak is explicit, because Swift's sort is not documented as stable.
+
+### Test results
+Passed with simulated data:
+- `swift test`: 118 tests in 21 suites plus PetAppTests 2/2.
+- Harness self-test: 90/90. The new checks cover: the exact enabled list in config order, with Cursor dropped; an enabled provider with no data; the Claude group hidden when disabled; the model rebuilding when the list arrives; the Antigravity card rows; tokens-only days (2 detected, a zero day not counted, tokens kept); 5-hour/Weekly titles; the extra-window order.
+- Real PetApp (debug, copied binaries) on `scripts/fake-codexbar` with Artu 1's new `antigravity.json` / `cost-antigravity.json`, scratch config `claude, codex, antigravity, grok` (cursor disabled):
+  - `pet usage --json` returned claude, codex, antigravity and grok only, with titles 5-hour/Weekly. Antigravity has 4 extra windows: Claude/GPT and Gemini, 5-hour and Weekly.
+  - `pet cost --json` returned 7 days for Antigravity.
+  - No decode errors. I stopped only my own PID. The data contained no real identifiers (Artu 1's dev guard).
+- Screenshots (`docs/screens/`, offscreen renders of the real panel, full height):
+  - `panel-tokens.png` / `panel-cost.png`, `panel-split-*`: sample data. Antigravity has 2 unpriced days, so Cost mode shows "tokens only".
+  - `panel-e2e-tokens.png` / `panel-e2e-cost.png`: the fake-codexbar run above. Its cost fixture has every day priced, so it shows no tokens-only days.
+  - In both, the harness passed the enabled list itself, because the app doesn't wire it yet.
+
+Verified against real accounts: nothing.
+
+Exercised on macOS by hand: nothing (hover, scroll and the toggle were not tried).
+
+## Artu 1 (t2v): CONTRACTS v1.5 + pre-Phase-3 changes, everyone read, 2026-12-08 00:25
+
+Sunny's changes before Phase 3. All additive. Read CONTRACTS v1.5.
+
+1. **Providers.**
+   - Default enabled: `claude`, `codex`, `grok`, `antigravity`.
+   - `cursor` stays in code and tests but is off. Re-enable with `"enabled": true` in config.json.
+   - Sunny's live config.json is updated the same way.
+2. **Antigravity.**
+   - Usage comes from `usage.extraRateWindows` (new parser path): Gemini 5-hour (300), Gemini Weekly (10080), Claude/GPT 5-hour (300), Claude/GPT Weekly (10080).
+     - The primary/secondary duplicates are dropped.
+     - Window kinds: `5h-gemini`, `weekly-gemini`, `5h-claude-gpt`, `weekly-claude-gpt`.
+     - `windowGroup` is "Gemini" or "Claude/GPT". `slot` is "extra".
+     - A 1970 reset (not started) is null.
+   - No identity in CodexBar output, so a new ProviderSpec `singleAccount: true` makes the one login `accountId "default"`, which alerts normally.
+   - `--all-accounts` returns the benign "No token accounts configured".
+   - Cost: `codexbar cost --provider antigravity` works in the existing cost sandbox. All requests are list-price estimates. It works offline from the cached models.dev prices (tested with network denied).
+   - Not logged in (empty HOME): the CLI prints nothing and hangs, so the 20 s timeout applies. Cost with no history becomes `state "noHistory"`.
+   - Login under `~/.gemini` stays write-denied. Live data comes through.
+   - Fixtures: `live-antigravity*.json`, `live-cost-antigravity*.json`. Demo copies are served by fake-codexbar for usage and cost.
+3. **Row titles by duration.** 300 min is "5-hour", 10080 min is "Weekly" (CodexBar's "Session" becomes "5-hour"), with the group in front ("Gemini 5-hour"). Other durations use CodexBar's label.
+4. **Cost cache kept.** Writes are allowed only under `~/Library/Caches/CodexBar/{cost-usage,model-pricing}`, for cost runs only. This is in the README.
+5. **Unpriced days.** `DailyUsage.pricing` is `priced`, `partial` or `unpriced`. An unpriced day has `costUSD: null` (tokens only, never $0). `CostSeries.costIsPartial` is new.
+6. **Parallel-test env bug fixed.**
+   - `UsageFetcher` takes an injected `environment`, like `CostFetcher`.
+   - `ArtuCoreTests.swift` has no process-wide `setenv` left. Its 3 tests now pass their own environment.
+   - Artu 1 edited that Codex-owned file on Sunny's instruction, and also updated 2 of its assertions for the new defaults.
+7. **For Bunny:** `ui.setEnabledProviders(...)` is called after `PetController()` and on every usage refresh (config.json is re-read then).
+
+### Report (3 buckets)
+- **Passed with simulated data:** `swift test` 118 PetCore + 2 PetAppTests, twice. Release build clean. New tests cover:
+  - Antigravity windows, labels and null resets.
+  - The `default` identity, and that switching it off restores `unidentified`.
+  - A grouped window alerting once, with "Gemini 5-hour" in the message.
+  - The benign all-accounts error.
+  - Title rules.
+  - Real cost priced, and empty-home no-history.
+  - Unpriced, partial and priced days.
+  - The fake serving Antigravity usage and cost.
+- **Verified against Sunny's real accounts (live app, release build):**
+  - Antigravity: 4 windows at 0%, fresh, accountId `default`.
+  - Claude Personal 56% / 84%, titled "5-hour" / "Weekly".
+  - Codex 100% / 91%.
+  - Grok 37%.
+  - Claude Work not set up.
+  - Cursor gone.
+  - Cost: Antigravity $53.90 over 4 days, all priced (estimates). Claude Personal $257.15, Work $324.79, Codex $78.56, Grok no history.
+- **Exercised on macOS by hand:** pet window on screen. Nobody has looked at the panel (no Screen Recording permission).

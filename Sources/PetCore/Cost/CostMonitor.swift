@@ -3,7 +3,7 @@ import Foundation
 /// Runs `codexbar cost --provider <p> --format json --days N` through the read-only sandbox (CONTRACTS v1.4 3b).
 public struct CostFetcher: Sendable {
     /// Providers `codexbar cost` has history for. Every other enabled provider gets a `noHistory` series.
-    public static let supported: Set<String> = ["claude", "codex", "cursor"]
+    public static let supported: Set<String> = ["claude", "codex", "cursor", "antigravity"]
 
     public var runner: CommandRunner
     public var codexbarPath: String?
@@ -92,6 +92,7 @@ public struct CostFetcher: Sendable {
             return failed("codexbar not found (set CODEXBAR_PATH)")
         }
         var lists: [[DailyUsage]] = []
+        var noHistoryRuns = 0
         for dir in dirs {
             var env = ReadOnlyLaunch.environment(base: environment)
             env["CLAUDE_CONFIG_DIR"] = nil
@@ -108,7 +109,12 @@ public struct CostFetcher: Sendable {
             let parsed = CostParser.parse(r.stdout, provider: provider, accountId: accountId)
             if let e = parsed.error { return failed(e + where_) }
             if r.exitCode != 0 { return failed("codexbar cost exited \(r.exitCode)\(where_)") }
+            if parsed.noHistory { noHistoryRuns += 1 }
             lists.append(parsed.days)
+        }
+        if noHistoryRuns == dirs.count {
+            return CostSeries(provider: provider, accountId: accountId, label: label, state: .noHistory,
+                              attribution: attribution, fetchedAt: now, sources: sources)
         }
         let days = CostParser.fill(CostParser.sum(lists, provider: provider, accountId: accountId),
                                    provider: provider, accountId: accountId, count: config.costDays, today: now)

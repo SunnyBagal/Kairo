@@ -10,6 +10,8 @@ public struct RawAccount: Sendable, Hashable {
         public var slot: String? = nil
         /// CodexBar's own name for the slot (`rateWindowLabels`), e.g. "Session", "Weekly". Validated, short.
         public var title: String? = nil
+        /// v1.5: model group of an `extraRateWindows` entry ("Gemini", "Claude/GPT"): its title minus the duration words.
+        public var group: String? = nil
     }
 
     public var provider: String
@@ -103,13 +105,36 @@ public enum CodexBarParser {
         let accountId = email ?? org.map { "org:\($0)" } ?? RawAccount.unidentified
 
         var windows: [RawAccount.Window] = []
+        var slotMinutes: [Int?] = []
         for slot in ["primary", "secondary", "tertiary"] {
             guard let w = usage[slot] as? [String: Any], let pct = percent(w["usedPercent"]) else { continue }
-            let minutes = number(w["windowMinutes"]).flatMap { $0 >= 1 && $0 <= 10_000_000 ? Int($0) : nil }
+            let minutes = windowMinutes(w)
             var kind = WindowKind.from(minutes: minutes, slot: slot)
             // Two distinct quotas with the same duration must not overwrite each other.
             if windows.contains(where: { $0.kind == kind }) { kind = "\(kind)-\(slot)" }
-            windows.append(.init(kind: kind, usedPercent: pct, resetsAt: (w["resetsAt"] as? String).flatMap(ISO8601.parse), slot: slot))
+            windows.append(.init(kind: kind, usedPercent: pct, resetsAt: resetDate(w["resetsAt"]), slot: slot))
+            slotMinutes.append(minutes)
+        }
+        // v1.5: `extraRateWindows` (Antigravity: one entry per model group and duration). Each becomes its own
+        // window, kind "<duration>-<group slug>". A slot window with the same duration, reset and percent is the
+        // same quota seen twice, so the titled extra entry replaces it.
+        for (i, item) in ((usage["extraRateWindows"] as? [[String: Any]]) ?? []).enumerated() {
+            guard let w = item["window"] as? [String: Any], let pct = percent(w["usedPercent"]) else { continue }
+            let minutes = windowMinutes(w)
+            let reset = resetDate(w["resetsAt"])
+            let title = validTitle(item["title"])
+            let group = title.flatMap(groupName)
+            let base = WindowKind.from(minutes: minutes, slot: "extra")
+            var kind = "\(base)-\(group.map(slug) ?? "x\(i)")"
+            if windows.contains(where: { $0.kind == kind }) { kind += "-\(i)" }
+            if let dup = windows.indices.first(where: { j in
+                windows[j].slot != "extra" && j < slotMinutes.count && slotMinutes[j] == minutes
+                    && windows[j].resetsAt == reset && windows[j].usedPercent == pct
+            }) {
+                windows.remove(at: dup)
+                slotMinutes.remove(at: dup)
+            }
+            windows.append(.init(kind: kind, usedPercent: pct, resetsAt: reset, slot: "extra", title: title, group: group))
         }
         let billing = windows.isEmpty ? billingDetail(usage["providerCost"] as? [String: Any]) : nil
         guard !windows.isEmpty || billing != nil else { return nil }
@@ -119,10 +144,35 @@ public enum CodexBarParser {
         return account
     }
 
+    static func windowMinutes(_ w: [String: Any]) -> Int? {
+        number(w["windowMinutes"]).flatMap { $0 >= 1 && $0 <= 10_000_000 ? Int($0) : nil }
+    }
+
+    /// A reset before 2001 (CodexBar sends 1970-01-01 for a window that has not started) means "no reset yet".
+    static func resetDate(_ any: Any?) -> Date? {
+        guard let d = (any as? String).flatMap(ISO8601.parse), d.timeIntervalSince1970 > 978_307_200 else { return nil }
+        return d
+    }
+
+    /// "Gemini 5-hour" -> "Gemini", "Claude/GPT weekly" -> "Claude/GPT". nil if nothing is left.
+    static func groupName(_ title: String) -> String? {
+        let drop: Set<String> = ["5-hour", "5h", "hour", "hours", "weekly", "week", "daily", "day", "session", "window", "limit"]
+        let words = title.split(separator: " ").filter { !drop.contains($0.lowercased()) }
+        let g = words.joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        return g.isEmpty ? nil : g
+    }
+
+    /// "Claude/GPT" -> "claude-gpt". Stable: it is part of the alert key.
+    static func slug(_ s: String) -> String {
+        let parts = s.lowercased().split(whereSeparator: { !($0.isLetter || $0.isNumber) })
+        return String(parts.joined(separator: "-").prefix(32))
+    }
+
     /// 1...40 chars, letters/digits/space and a little punctuation, no emails or paths.
     static func validTitle(_ any: Any?) -> String? {
         guard let s = (any as? String)?.trimmingCharacters(in: .whitespaces), !s.isEmpty, s.count <= 40,
-              s.range(of: "^[\\p{L}\\p{N} ()+.,:&'-]+$", options: .regularExpression) != nil else { return nil }
+              !s.hasPrefix("/"), !s.hasPrefix("~"), !s.contains("//"),
+              s.range(of: "^[\\p{L}\\p{N} ()+.,:&'/-]+$", options: .regularExpression) != nil else { return nil }
         return s
     }
 

@@ -4,19 +4,24 @@ public struct ProviderSpec: Codable, Sendable, Hashable {
     public var id: String
     public var allAccounts: Bool
     public var enabled: Bool
+    /// v1.5: the provider has one local login and CodexBar sends no identity for it (Antigravity). Exactly one
+    /// unidentified account in a run is then accountId "default", so it gets stable alert keys and alerts.
+    public var singleAccount: Bool
 
-    public init(id: String, allAccounts: Bool = false, enabled: Bool = true) {
+    public init(id: String, allAccounts: Bool = false, enabled: Bool = true, singleAccount: Bool = false) {
         self.id = id
         self.allAccounts = allAccounts
         self.enabled = enabled
+        self.singleAccount = singleAccount
     }
 
-    enum CodingKeys: String, CodingKey { case id, allAccounts, enabled }
+    enum CodingKeys: String, CodingKey { case id, allAccounts, enabled, singleAccount }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
         allAccounts = try c.decodeIfPresent(Bool.self, forKey: .allAccounts) ?? false
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        singleAccount = try c.decodeIfPresent(Bool.self, forKey: .singleAccount) ?? false
     }
 }
 
@@ -42,8 +47,10 @@ public struct PetConfig: Codable, Sendable, Equatable {
     public static let defaultProviders: [ProviderSpec] = [
         .init(id: "claude", allAccounts: true),
         .init(id: "codex", allAccounts: true),
-        .init(id: "cursor", allAccounts: true),
         .init(id: "grok", allAccounts: true),
+        .init(id: "antigravity", singleAccount: true),
+        // v1.5: off by default. Re-enable with "enabled": true in config.json.
+        .init(id: "cursor", allAccounts: true, enabled: false),
         .init(id: "gemini", enabled: false),
         .init(id: "devin", enabled: false),
     ]

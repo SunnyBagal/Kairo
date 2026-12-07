@@ -40,8 +40,11 @@ public enum UsageEngine {
         "\(provider)|\(accountId)|\(windowKind)|\(resetsAt.map(ISO8601.minute) ?? "none")"
     }
 
-    public static func message(label: String, usedPercent: Double, windowKind: String) -> String {
-        "\(label) has used \(Int(usedPercent.rounded(.down)))% of its \(WindowKind.humanName(windowKind)) limit"
+    public static func message(label: String, usedPercent: Double, windowKind: String, windowLabel: String? = nil) -> String {
+        // Plain kinds keep the v1 wording ("5-hour", "weekly"); grouped windows name their group ("Gemini 5-hour").
+        let name = windowKind.contains("-") && !windowKind.hasSuffix("-primary") && !windowKind.hasSuffix("-secondary")
+            && !windowKind.hasSuffix("-tertiary") ? (windowLabel ?? WindowKind.humanName(windowKind)) : WindowKind.humanName(windowKind)
+        return "\(label) has used \(Int(usedPercent.rounded(.down)))% of its \(name) limit"
     }
 
     /// "<Provider> <Label>" if config maps the email, else "<Provider>"; duplicates get " (<local part>)".
@@ -77,6 +80,7 @@ public enum UsageEngine {
         var updatedAt: Date?
         var slot: String? = nil
         var title: String? = nil
+        var group: String? = nil
     }
 
     struct MergedAccount {
@@ -125,7 +129,7 @@ public enum UsageEngine {
                     m.billingFresh = fresh
                 }
                 for w in a.windows {
-                    let cand = MergedWindow(kind: w.kind, usedPercent: w.usedPercent, resetsAt: w.resetsAt, fresh: fresh, updatedAt: a.updatedAt, slot: w.slot, title: w.title)
+                    let cand = MergedWindow(kind: w.kind, usedPercent: w.usedPercent, resetsAt: w.resetsAt, fresh: fresh, updatedAt: a.updatedAt, slot: w.slot, title: w.title, group: w.group)
                     if let cur = m.windows[w.kind], !better(cand, than: cur) { continue }
                     m.windows[w.kind] = cand
                 }
@@ -176,7 +180,14 @@ public enum UsageEngine {
     public static func run(previous: PetState, results rawResults: [FetchResult], config: PetConfig, now: Date,
                            expectedAccounts: [ExpectedAccount] = []) -> Output {
         let maxAge = config.maxReadingAgeSeconds
-        let (results, aliases) = applyAliases(rawResults, known: previous.aliases ?? [:])
+        let single = Set(config.providers.filter(\.singleAccount).map(\.id))
+        let identified = rawResults.map { r -> FetchResult in
+            guard single.contains(r.provider), r.accounts.count == 1, r.accounts[0].accountId == RawAccount.unidentified else { return r }
+            var r = r
+            r.accounts[0].accountId = "default"
+            return r
+        }
+        let (results, aliases) = applyAliases(identified, known: previous.aliases ?? [:])
         let merged = merge(results, now: now, maxAge: maxAge)
         let enabled = config.enabledProviders.map(\.id)
         let fetchedProviders = Set(results.map(\.provider))
@@ -216,9 +227,10 @@ public enum UsageEngine {
                 state.firedAlerts[key] = now
                 let reading = UsageReading(provider: m.provider, accountId: m.accountId, label: label, windowKind: w.kind,
                                            usedPercent: w.usedPercent, resetsAt: w.resetsAt, fetchedAt: now, freshness: .fresh,
-                                           slot: w.slot, slotLabel: w.title)
+                                           slot: w.slot, slotLabel: w.title, windowGroup: w.group)
                 crossings.append(Crossing(key: key, reading: reading,
-                                          message: message(label: label, usedPercent: w.usedPercent, windowKind: w.kind)))
+                                          message: message(label: label, usedPercent: w.usedPercent, windowKind: w.kind,
+                                                           windowLabel: reading.windowLabel)))
             }
         }
         crossings.sort { ($0.reading.label, WindowKind.sortRank($0.reading.windowKind)) < ($1.reading.label, WindowKind.sortRank($1.reading.windowKind)) }
@@ -241,6 +253,7 @@ public enum UsageEngine {
                     lg.label = label
                     lg.slot = lg.slot ?? w.slot
                     lg.slotLabel = lg.slotLabel ?? w.title
+                    lg.windowGroup = lg.windowGroup ?? w.group
                     lg.freshness = .stale
                     lg.errorMessage = why
                     readings.append(lg)
@@ -252,7 +265,7 @@ public enum UsageEngine {
                     fetchedAt: w.fresh ? now : (w.updatedAt ?? now),
                     freshness: w.fresh ? .fresh : .stale,
                     errorMessage: w.fresh ? (m.accountId == RawAccount.unidentified ? "no account identity: alerts off" : nil) : why,
-                    slot: w.slot, slotLabel: w.title))
+                    slot: w.slot, slotLabel: w.title, windowGroup: w.group))
             }
             if let b = m.billing {
                 readings.append(UsageReading(

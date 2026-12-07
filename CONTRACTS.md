@@ -1,4 +1,4 @@
-# AgentPet contracts (v1.4)
+# AgentPet contracts (v1.5)
 
 Owner: **Artu 1 (t2v)**. Only Artu 1 edits this file. Need a change? Ask under "Artu 1" in HANDOFF.md.
 Every lane reads this before coding. Code must match these shapes exactly. JSON keys are camelCase.
@@ -75,25 +75,29 @@ One reading = one account x one rate window.
   "errorMessage": null,
   "slot": "primary",
   "slotLabel": "Session",
-  "windowLabel": "Session"
+  "windowGroup": null,
+  "windowLabel": "5-hour"
 }
 ```
 
 | Field | Type | Rule |
 |---|---|---|
-| `provider` | string | CodexBar provider id. Phase 1 enabled: `claude`, `codex`, `cursor`, `grok`. In config but off: `gemini`, `devin`. |
-| `accountId` | string | Lowercased email if known, else `org:<accountOrganization>`, else `default`. Never a token. `unknown` only on error rows with no account ever seen. |
+| `provider` | string | CodexBar provider id. Enabled by default (v1.5): `claude`, `codex`, `grok`, `antigravity`. In config but off: `cursor` (one-line re-enable: `"enabled": true`), `gemini`, `devin`. |
+| `accountId` | string | Lowercased email if known, else `org:<accountOrganization>`, else `unidentified` (shown, never alerted). v1.5: for a provider with `singleAccount: true` (Antigravity: CodexBar sends no identity), exactly one unidentified account in a run is `default`, which alerts normally. Never a token. `unknown` only on error rows with no account ever seen. |
 | `label` | string | Display name: `"<Provider> <local label>"` when `config.labels` maps the email (case-insensitive), else `"<Provider>"`; if two accounts of one provider would share a name, append ` (<email local part>)`. |
 | `windowKind` | string | From CodexBar `windowMinutes`: 300 -> `5h`, 10080 -> `weekly`, n*1440 -> `<n>d`, n*60 -> `<n>h`, else `<n>m`. No minutes: the CodexBar slot (`primary`/`secondary`/`tertiary`). Error rows: `none`. |
 | `usedPercent` | number or null | 0 to 100+. `null` when no value was ever read, and on billing rows (see below). |
-| `resetsAt` | ISO8601 or null | As reported by CodexBar. |
+| `resetsAt` | ISO8601 or null | As reported by CodexBar. v1.5: a reset before 2001 (CodexBar sends `1970-01-01` for a window that has not started) is `null`. |
 | `fetchedAt` | ISO8601 | When the value was read. For stale rows this is the time of the last good read ("as of HH:mm"). |
 | `freshness` | enum | `fresh`: read in this refresh, no error, CodexBar `updatedAt` within 15 min. `stale`: last good value restored or carried over (also after restart). `error`: this refresh failed and there is no usable value. |
 | `detail` | string or null | Optional extra text for the panel, e.g. billing: `"USD 42.50 of 50.00 used"`. |
 | `errorMessage` | string or null | Redacted (no emails, no tokens), max 240 chars. Set on `error` rows and on `stale` rows when the latest fetch failed. |
-| `slot` | string or null | v1.4. CodexBar slot the window came from: `primary` (Claude/Codex: 5-hour session), `secondary` (weekly), `tertiary` (e.g. a model-specific weekly). `null` on billing, error and not-set-up rows, and on rows restored from pre-v1.4 state until the next fresh read. |
+| `slot` | string or null | v1.4. CodexBar slot the window came from: `primary` (Claude/Codex: 5-hour session), `secondary` (weekly), `tertiary` (e.g. a model-specific weekly), v1.5 `extra` (an `extraRateWindows` entry). `null` on billing, error and not-set-up rows, and on rows restored from pre-v1.4 state until the next fresh read. |
 | `slotLabel` | string or null | v1.4. CodexBar's own name for the slot (`rateWindowLabels`, e.g. `"Session"`, `"Weekly"`). Validated: 1 to 40 chars, letters, digits, spaces and `()+.,:&'-` only. |
-| `windowLabel` | string | v1.4, derived, always present. `slotLabel` if set, else from `windowKind`: `5h` + primary -> `"5-hour session"`, `weekly` -> `"Weekly"`, `2d` -> `"2-day"`, `weekly-tertiary` -> `"Weekly (tertiary)"`, `billing` -> `"Billing"`, `none` -> `"No data"`. Ignored on decode. |
+| `windowGroup` | string or null | v1.5. Model group of an `extraRateWindows` entry: its CodexBar title minus the duration words (`"Gemini 5-hour"` -> `"Gemini"`, `"Claude/GPT weekly"` -> `"Claude/GPT"`). |
+| `windowLabel` | string | v1.5 row title, derived, always present, ignored on decode. **By duration first:** 300 min -> `"5-hour"`, 10080 min -> `"Weekly"` (CodexBar's `"Session"` becomes `"5-hour"`), prefixed with `windowGroup` when set (`"Gemini 5-hour"`); two quotas of one duration without a group: `"<CodexBar label minus duration words> 5-hour"` (`"Opus Weekly"`). **Any other duration:** CodexBar's `slotLabel`, else derived (`"2-day"`, `"Primary"`). `billing` -> `"Billing"`, `none` -> `"No data"`. |
+
+**extraRateWindows (v1.5).** Some providers (Antigravity) list their quotas in `usage.extraRateWindows[]` (`{id, title, window:{windowMinutes, resetsAt, usedPercent}}`). Each becomes a reading with `slot "extra"`, `windowGroup` from the title and `windowKind "<duration>-<group slug>"` (`5h-gemini`, `weekly-claude-gpt`; the slug is part of the alert key, so it is stable). A primary/secondary/tertiary window with the same minutes, reset and percent as an extra entry is the same quota and is dropped. The CodexBar `id` is never stored. Antigravity today: Gemini 5-hour, Gemini Weekly, Claude/GPT 5-hour, Claude/GPT Weekly.
 
 **Every window reaches the UI (v1.4).** `op usage` returns one reading per account x window: primary, secondary and tertiary when CodexBar reports them. The panel must group by `accountId` and draw every window; the Phase 1 panel showed only the highest-percent window per account, which hid the 5-hour bar whenever weekly was higher. That was the UI side; the data side always sent both.
 
@@ -124,9 +128,9 @@ Fake binary for tests and UI work: `scripts/fake-codexbar` (set `CODEXBAR_PATH` 
 
 ## 3b. Cost history (v1.4)
 
-`CostMonitor` runs `codexbar cost --provider <p> --format json --days <costDays>` for `claude`, `codex` and `cursor`, every `costRefreshSeconds` (default 900; it scans logs), with its own timeout per invocation (`costTimeoutSeconds`, default 120). It never runs inside the usage refresh, so a slow scan cannot delay an alert. Other enabled providers (Grok) get a `noHistory` series and codexbar is not run for them.
+`CostMonitor` runs `codexbar cost --provider <p> --format json --days <costDays>` for `claude`, `codex`, `cursor` and (v1.5) `antigravity`, every `costRefreshSeconds` (default 900; it scans logs), with its own timeout per invocation (`costTimeoutSeconds`, default 120). It never runs inside the usage refresh, so a slow scan cannot delay an alert. Other enabled providers (Grok) get a `noHistory` series and codexbar is not run for them.
 
-Same read-only sandbox as section 3, with one addition for cost runs only: writes are allowed under `~/Library/Caches/CodexBar/cost-usage` and `~/Library/Caches/CodexBar/model-pricing`, CodexBar's own scan and price caches (without them `codexbar cost` fails with "The file couldn't be saved"). Every `~/.claude*` directory is write-denied (usage and cost runs).
+Same read-only sandbox as section 3 (Antigravity reads its login under `~/.gemini`, which stays write-denied), with one addition for cost runs only: writes are allowed under `~/Library/Caches/CodexBar/cost-usage` and `~/Library/Caches/CodexBar/model-pricing`, CodexBar's own scan and price caches (without them `codexbar cost` fails with "The file couldn't be saved"). Every `~/.claude*` directory is write-denied (usage and cost runs).
 
 **Claude attribution.** Config dirs: `config.claudeConfigDirs`, else `~/.claude` plus every `~/.claude-*` dir with a `projects/` folder. Each dir's account is read from one field, `oauthAccount.emailAddress`, of `~/.claude.json` (for `~/.claude`) or `<dir>/.claude.json`. Then:
 - one dir: ONE combined series (`attribution "combined"`, `accountId null`). No splitting, no estimates.
@@ -139,6 +143,8 @@ DailyUsage:
 {"provider":"claude","accountId":"work@example.com","date":"2026-12-06","totalTokens":128700974,"inputTokens":120,
  "outputTokens":402211,"cacheReadTokens":126900000,"cacheCreationTokens":1398643,"costUSD":49.17}
 ```
+v1.5 adds `"pricing"`: `priced` (every model priced, or a zero-filled day without usage), `partial` (some models unpriced, e.g. a model `models.dev` does not know: `costUSD` is a lower bound), `unpriced` (tokens but no price: `costUSD` is `null`; a `totalCost` of 0 with only unpriced models is also `null`). **Unpriced days are tokens-only, never $0.** CostSeries adds `costIsPartial` (any day with usage not fully priced; `totalCostUSD` is then a lower bound or null). Prices are CodexBar's list-price estimates from `models.dev`, cached in `~/Library/Caches/CodexBar/model-pricing`; cost runs work offline from that cache (checked 2026-12-07 with network denied), and CodexBar may refresh it over the network.
+A run with no history at all (`historyCoverageIsEstablished: false` and no `daily` rows, e.g. Antigravity never used) gives `state "noHistory"`, not a week of zeros.
 `date` is CodexBar's local day `YYYY-MM-DD`. Token fields are integers >= 0 (missing -> 0; Codex has no `cacheCreationTokens`). `costUSD` is CodexBar's list-price estimate, `null` when unpriced. Only JSON numbers are accepted. Days without usage inside the range are present with zeros.
 
 CostSeries (one chart):
@@ -255,8 +261,9 @@ config.json (every key optional):
   "providers": [
     {"id": "claude", "allAccounts": true},
     {"id": "codex",  "allAccounts": true},
-    {"id": "cursor", "allAccounts": true},
     {"id": "grok",   "allAccounts": true},
+    {"id": "antigravity", "singleAccount": true},
+    {"id": "cursor", "allAccounts": true, "enabled": false},
     {"id": "gemini", "enabled": false},
     {"id": "devin",  "enabled": false}
   ]

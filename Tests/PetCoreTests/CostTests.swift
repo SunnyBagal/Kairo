@@ -232,7 +232,9 @@ enum CT {
             #expect(rs.map(\.windowKind).sorted() == ["5h", "weekly"])
             #expect(rs.first { $0.windowKind == "5h" }?.slot == "primary")
             #expect(rs.first { $0.windowKind == "weekly" }?.slot == "secondary")
-            #expect(rs.first { $0.windowKind == "5h" }?.windowLabel == "Session")  // CodexBar's rateWindowLabels
+            #expect(rs.first { $0.windowKind == "5h" }?.windowLabel == "5-hour")  // v1.5: by duration, not CodexBar's "Session"
+            #expect(rs.first { $0.windowKind == "5h" }?.slotLabel == "Session")
+            #expect(rs.first { $0.windowKind == "weekly" }?.windowLabel == "Weekly")
             #expect(rs.allSatisfy { $0.resetsAt != nil && $0.usedPercent != nil })
         }
     }
@@ -244,7 +246,7 @@ enum CT {
         let t = out.readings.first { $0.slot == "tertiary" }
         #expect(t?.windowKind == "weekly-tertiary")
         #expect(t?.usedPercent == 30)
-        #expect(t?.windowLabel == "Opus weekly")
+        #expect(t?.windowLabel == "Opus Weekly")
         #expect(out.readings.count == 3)
     }
 
@@ -268,9 +270,9 @@ enum CT {
     @Test func oldStateWithoutSlotStillDecodesAndEncodesWindowLabel() throws {
         let old = #"{"provider":"claude","accountId":"a@example.com","label":"Claude","windowKind":"5h","usedPercent":5,"resetsAt":null,"fetchedAt":"2026-12-07T15:00:00Z","freshness":"fresh","detail":null,"errorMessage":null}"#
         let r = try PetJSON.decoder().decode(UsageReading.self, from: Data(old.utf8))
-        #expect(r.slot == nil && r.windowLabel == "5-hour session")
+        #expect(r.slot == nil && r.windowLabel == "5-hour")
         let obj = try JSONSerialization.jsonObject(with: PetJSON.encoder().encode(r)) as! [String: Any]
-        #expect(obj["windowLabel"] as? String == "5-hour session")
+        #expect(obj["windowLabel"] as? String == "5-hour")
         #expect(obj.keys.contains("slot") && obj.keys.contains("slotLabel"))
     }
 }
@@ -332,5 +334,96 @@ enum CT {
         #expect(line.count > maxLineBytes && line.count < maxAckBytes)
         let back = try PetJSON.decoder().decode(WireAck.self, from: line.dropLast())
         #expect(back.cost?.first?.days.count == 400)
+    }
+}
+
+
+// MARK: - v1.5: Antigravity, duration-first titles, unpriced days
+
+@Suite struct AntigravityTests {
+    static func run(_ fixture: String, cfg: PetConfig = PetConfig()) -> UsageEngine.Output {
+        var r = TH.result(fixture, provider: "antigravity")
+        r.accounts = r.accounts.map { var a = $0; a.updatedAt = TH.now; return a }
+        return UsageEngine.run(previous: PetState(), results: [r], config: cfg, now: TH.now)
+    }
+
+    @Test func everyModelGroupWindowWithDurationTitles() {
+        let rs = Self.run("live-antigravity.json").readings.filter { $0.provider == "antigravity" }
+        #expect(Set(rs.map(\.windowKind)) == ["5h-gemini", "weekly-gemini", "5h-claude-gpt", "weekly-claude-gpt"])
+        #expect(Set(rs.map(\.windowLabel)) == ["Gemini 5-hour", "Gemini Weekly", "Claude/GPT 5-hour", "Claude/GPT Weekly"])
+        #expect(rs.allSatisfy { $0.slot == "extra" && $0.freshness == .fresh })
+        // 1970-01-01 = not started: no reset time.
+        #expect(rs.filter { $0.windowGroup == "Claude/GPT" }.allSatisfy { $0.resetsAt == nil })
+        #expect(rs.filter { $0.windowGroup == "Gemini" }.allSatisfy { $0.resetsAt != nil })
+    }
+
+    @Test func oneUnidentifiedLoginIsDefaultAndCanAlert() {
+        let out = Self.run("live-antigravity.json")
+        #expect(out.readings.filter { $0.provider == "antigravity" }.allSatisfy { $0.accountId == "default" })
+        var cfg = PetConfig()
+        cfg.providers = cfg.providers.map { var p = $0; if p.id == "antigravity" { p.singleAccount = false }; return p }
+        #expect(Self.run("live-antigravity.json", cfg: cfg).readings.filter { $0.provider == "antigravity" }
+            .allSatisfy { $0.accountId == RawAccount.unidentified })
+    }
+
+    @Test func groupedWindowAlertsOnceWithItsGroupInTheMessage() {
+        let json = #"[{"provider":"antigravity","usage":{"updatedAt":"2026-12-07T15:34:00Z","extraRateWindows":[{"id":"a","title":"Gemini 5-hour","window":{"windowMinutes":300,"resetsAt":"2026-12-07T17:00:00Z","usedPercent":93}}]}}]"#
+        let (a, _) = CodexBarParser.parse(Data(json.utf8), provider: "antigravity", allAccountsRun: false)
+        let out = UsageEngine.run(previous: PetState(), results: [TH.fetch(a, provider: "antigravity")], config: PetConfig(), now: TH.now)
+        #expect(out.alertEvent?.body == "Antigravity has used 93% of its Gemini 5-hour limit")
+        #expect(out.state.firedAlerts.keys.first == "antigravity|default|5h-gemini|2026-12-07T17:00Z")
+        let again = UsageEngine.run(previous: out.state, results: [TH.fetch(a, provider: "antigravity")], config: PetConfig(), now: TH.now)
+        #expect(again.alertEvent == nil)
+    }
+
+    @Test func allAccountsErrorIsBenign() {
+        let (a, e) = CodexBarParser.parse(TH.fixture("live-antigravity-all.json"), provider: "antigravity", allAccountsRun: true)
+        #expect(a.isEmpty && e.isEmpty)
+    }
+
+    @Test func titlesByDurationThenCodexBarLabel() {
+        #expect(WindowKind.label("5h", slot: "primary", slotLabel: "Session", group: nil) == "5-hour")
+        #expect(WindowKind.label("weekly", slot: "secondary", slotLabel: "Weekly", group: nil) == "Weekly")
+        #expect(WindowKind.label("2d", slot: "tertiary", slotLabel: "Burst", group: nil) == "Burst")
+        #expect(WindowKind.label("2d", slot: "tertiary", slotLabel: nil, group: nil) == "2-day")
+        #expect(WindowKind.label("5h-secondary", slot: "secondary", slotLabel: "Claude and GPT", group: nil) == "Claude and GPT 5-hour")
+        #expect(WindowKind.label("5h-secondary", slot: "secondary", slotLabel: nil, group: nil) == "5-hour (secondary)")
+    }
+
+    @Test func realCostIsPricedAndEmptyHomeIsNoHistory() {
+        let p = CostParser.parse(TH.fixture("live-cost-antigravity.json"), provider: "antigravity", accountId: nil)
+        #expect(p.error == nil && p.days.count == 4 && p.days.allSatisfy { $0.pricing == .priced && $0.costUSD != nil })
+        let none = CostParser.parse(TH.fixture("live-cost-antigravity-nohistory.json"), provider: "antigravity", accountId: nil)
+        #expect(none.noHistory && none.days.isEmpty && none.error == nil)
+    }
+
+    @Test func unpricedDaysAreTokensOnlyNeverZeroDollars() {
+        let json = #"[{"provider":"antigravity","daily":[{"date":"2026-12-01","totalTokens":500,"totalCost":null,"modelBreakdowns":[{"modelName":"x","cost":null,"totalTokens":500}]},{"date":"2026-12-02","totalTokens":700,"totalCost":0,"modelBreakdowns":[{"modelName":"x","cost":null,"totalTokens":700}]},{"date":"2026-12-03","totalTokens":900,"totalCost":2.5,"modelBreakdowns":[{"modelName":"known","cost":2.5,"totalTokens":600},{"modelName":"new","cost":null,"totalTokens":300}]},{"date":"2026-12-04","totalTokens":100,"totalCost":1,"modelBreakdowns":[{"modelName":"known","cost":1,"totalTokens":100}]}]}]"#
+        let d = CostParser.parse(Data(json.utf8), provider: "antigravity", accountId: nil).days
+        #expect(d.map(\.pricing) == [.unpriced, .unpriced, .partial, .priced])
+        #expect(d[0].costUSD == nil && d[1].costUSD == nil)
+        #expect(d[2].costUSD == 2.5 && d[3].costUSD == 1)
+        let s = CostSeries(provider: "antigravity", accountId: nil, label: "Antigravity", state: .ok, attribution: .combined, days: d)
+        #expect(s.costIsPartial && s.totalCostUSD == 3.5)
+        // Zero-filled days without usage are a real $0.
+        let filled = CostParser.fill(d, provider: "antigravity", accountId: nil, count: 7, today: CT.today, calendar: CT.utc)
+        #expect(filled.first { $0.date == "2026-12-06" }.map { $0.costUSD == 0 && $0.pricing == .priced } == true)
+    }
+
+    @Test func fetcherServesAntigravityCostThroughTheFake() async {
+        var cfg = PetConfig()
+        cfg.providers = [ProviderSpec(id: "antigravity", singleAccount: true), ProviderSpec(id: "cursor", enabled: false)]
+        let s = await CostFetcher(codexbarPath: TH.fake, home: TH.tempDir().path, environment: CT.env()).fetchAll(cfg, now: CT.today)
+        #expect(s.count == 1)
+        #expect(s[0].provider == "antigravity" && s[0].state == .ok && s[0].label == "Antigravity")
+        #expect(abs((s[0].totalCostUSD ?? 0) - 53.90) < 0.01)
+    }
+
+    @Test func fakeServesAntigravityUsage() async {
+        let r = await UsageFetcher(codexbarPath: TH.fake, environment: CT.env())
+            .fetchAll(PetConfig(providers: [ProviderSpec(id: "antigravity", allAccounts: true, singleAccount: true)]))
+        #expect(r.count == 2)
+        #expect(r[0].accounts.count == 1 && r[0].accounts[0].windows.count == 4)
+        #expect(r[1].accounts.isEmpty && r[1].errors.isEmpty)  // --all-accounts: benign "No token accounts"
     }
 }

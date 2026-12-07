@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ui = PetController()
         let (config, _) = PetConfig.load(paths: paths)
         if let sound = config.alertSound { ui.setAlertSound(sound) }
+        ui.setEnabledProviders(config.enabledProviders.map(\.id))
         monitor = UsageMonitor(paths: paths, expected: UsageMonitor.claudeDirAccounts)
         costMonitor = CostMonitor(paths: paths)
 
@@ -34,9 +35,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Monitor -> bus. Alerts arrive only on the final update of a refresh, after state is saved.
         let bus = self.bus
         let ui = self.ui!
+        let paths = self.paths
         Task {
             await monitor.setOnUpdate { update in
+                // config.json is re-read on every refresh, so the enabled list can change without a restart.
+                let enabled = PetConfig.load(paths: paths, createIfMissing: false).0.enabledProviders.map(\.id)
                 await MainActor.run {
+                    ui.setEnabledProviders(enabled)
                     ui.updateUsage(coreReadings: update.readings, threshold: update.threshold, lastRefresh: update.lastRefresh)
                     if let alert = update.alertEvent { bus.post(alert) }
                 }
