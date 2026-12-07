@@ -1,0 +1,1 @@
+[{"error":{"code":3,"kind":"provider","message":"Google no longer supports Gemini CLI OAuth for individual, AI Pro, or Ultra accounts. Enable CodexBar's Antigravity provider, sign in to Antigravity or run `agy`, then refresh."},"provider":"gemini","source":"auto"}]

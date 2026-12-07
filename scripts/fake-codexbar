@@ -1,0 +1,36 @@
+#!/bin/sh
+# Fake CodexBar CLI for tests and UI work. Owner: Artu 1. See CONTRACTS.md section 3.
+# Serves canned JSON from $FAKE_CODEXBAR_DIR (default: the repo's redacted fixtures):
+#   <provider>.json        output of: codexbar --format json --provider <provider>
+#   <provider>-all.json    output with --all-accounts
+#   <provider>[-all].sleep seconds to sleep first (simulates a slow source)
+#   <provider>[-all].exit  exit code to return (default 0)
+# FAKE_CODEXBAR_FRESH=1 rewrites every updatedAt to now and every resetsAt to now + 3 h, so readings are fresh.
+# Missing file: prints a CodexBar-style "No token accounts configured" error and exits 1.
+here=$(cd "$(dirname "$0")" && pwd)
+dir="${FAKE_CODEXBAR_DIR:-$here/../Tests/PetCoreTests/Fixtures/codexbar/demo}"
+provider=""; all=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --provider) provider="$2"; shift ;;
+    --provider=*) provider="${1#--provider=}" ;;
+    --all-accounts) all="-all" ;;
+    -V|--version) echo "CodexBar 0.0.0-fake"; exit 0 ;;
+  esac
+  shift
+done
+base="$dir/$provider$all"
+[ -f "$base.sleep" ] && sleep "$(cat "$base.sleep")"
+if [ -f "$base.json" ]; then
+  if [ "${FAKE_CODEXBAR_FRESH:-0}" = 1 ]; then
+    now=$(date -u +%Y-%m-%dT%H:%M:%SZ); later=$(date -u -v+3H +%Y-%m-%dT%H:%M:00Z)
+    sed -E "s/\"updatedAt\":\"[^\"]*\"/\"updatedAt\":\"$now\"/g; s/\"resetsAt\":\"[^\"]*\"/\"resetsAt\":\"$later\"/g" "$base.json"
+  else
+    cat "$base.json"
+  fi
+else
+  printf '[{"provider":"%s","source":"auto","error":{"kind":"provider","code":1,"message":"No token accounts configured for %s."}}]\n' "$provider" "$provider"
+  exit 1
+fi
+[ -f "$base.exit" ] && exit "$(cat "$base.exit")"
+exit 0

@@ -5,13 +5,14 @@ Every lane reads this before coding. Code must match these shapes exactly. JSON 
 
 ## 0. Lanes and file ownership
 
-| Lane | Owns |
-|---|---|
-| Artu 1 (t2v) | `Package.swift`, `CONTRACTS.md`, `HANDOFF.md`, `README.md`, `Sources/PetApp/main.swift`, `Sources/PetApp/AppDelegate.swift`, phase verification |
-| Other lanes | as assigned by Sunny. Write `## <lane> (<terminal>)` plus the exact paths you own at the top of your HANDOFF.md section before you edit anything |
+Four agents. No Devin lane. Only edit what your lane owns; requests go in HANDOFF.md under the owner's name.
 
-Suggested split: PetCore internals (`Sources/PetCore/**`), pet UI (`Sources/PetApp/**` except the two Artu 1 files), `pet` CLI (`Sources/pet/**`), tests (`Tests/**`), art and sound (`scripts/**`, `Sources/PetApp/Resources/**`).
-No third-party Swift packages. Apple frameworks only. Swift 6, swift-tools 6.0, macOS 14+.
+| Lane | Agent | Owns |
+|---|---|---|
+| Artu 1 | Claude (t2v) | `Package.swift`, `CONTRACTS.md`, `HANDOFF.md`, `README.md`, `Sources/PetCore/**`, `Sources/pet/**`, `Sources/PetApp/main.swift`, `Sources/PetApp/AppDelegate.swift`, `Tests/PetCoreTests/Fixtures/codexbar/**`, `scripts/fake-codexbar`, `docs/claude-two-accounts.md`, phase gate |
+| Bunny (UI) | claudeb | `Sources/PetApp/**` except the two Artu 1 files and `Resources/` (pet window, animation player, speech bubble, usage panel) |
+| Codex (review + tests) | Codex | `Tests/PetCoreTests/**` except `Fixtures/codexbar/`; review notes under `## Codex review` in HANDOFF.md |
+| Grok (art, sound, producers) | Grok | `scripts/gen-*`, `Sources/PetApp/Resources/sprites/**`, `Sources/PetApp/Resources/sounds/**`, `producers/**` (Phase 2) |
 
 ## 1. Package (Package.swift)
 
@@ -76,18 +77,20 @@ One reading = one account x one rate window.
 
 | Field | Type | Rule |
 |---|---|---|
-| `provider` | string | CodexBar provider id: `claude`, `codex`, `gemini`, `grok`, `devin` (others allowed). |
+| `provider` | string | CodexBar provider id. Phase 1 enabled: `claude`, `codex`, `cursor`, `grok`. In config but off: `gemini`, `devin`. |
 | `accountId` | string | Lowercased email if known, else `org:<accountOrganization>`, else `default`. Never a token. `unknown` only on error rows with no account ever seen. |
 | `label` | string | Display name: `"<Provider> <local label>"` when `config.labels` maps the email (case-insensitive), else `"<Provider>"`; if two accounts of one provider would share a name, append ` (<email local part>)`. |
 | `windowKind` | string | From CodexBar `windowMinutes`: 300 -> `5h`, 10080 -> `weekly`, n*1440 -> `<n>d`, n*60 -> `<n>h`, else `<n>m`. No minutes: the CodexBar slot (`primary`/`secondary`/`tertiary`). Error rows: `none`. |
-| `usedPercent` | number or null | 0 to 100+. `null` only when no value was ever read. |
+| `usedPercent` | number or null | 0 to 100+. `null` when no value was ever read, and on billing rows (see below). |
 | `resetsAt` | ISO8601 or null | As reported by CodexBar. |
 | `fetchedAt` | ISO8601 | When the value was read. For stale rows this is the time of the last good read ("as of HH:mm"). |
 | `freshness` | enum | `fresh`: read in this refresh, no error, CodexBar `updatedAt` within 15 min. `stale`: last good value restored or carried over (also after restart). `error`: this refresh failed and there is no usable value. |
+| `detail` | string or null | Optional extra text for the panel, e.g. billing: `"USD 42.50 of 50.00 used"`. |
 | `errorMessage` | string or null | Redacted (no emails, no tokens), max 240 chars. Set on `error` rows and on `stale` rows when the latest fetch failed. |
 
 ### Alert rules (bound to UsageReading)
 - Alert key = `provider|accountId|windowKind|resetsAt` with resetsAt floored to the minute as `yyyy-MM-ddTHH:mmZ` (UTC), or `none`.
+- Billing rows: a provider that returns `providerCost` but no percent windows (Grok can do this) yields one reading with `windowKind: "billing"`, `usedPercent: null`, and `detail`. It is shown in the panel and NEVER alerts.
 - A reading alerts iff `freshness == fresh` AND `usedPercent >= threshold` AND `resetsAt` is null or in the future AND its key has never fired.
 - Fires on the first such reading, including jumps (89 -> 94). Same key again: silent. New resetsAt: new key, eligible again.
 - Same account from several CodexBar invocations (e.g. plain + `--all-accounts`) is merged first: one account, one alert.
@@ -96,10 +99,11 @@ One reading = one account x one rate window.
 - Fired keys are persisted before the event is shown, and pruned 8 days after their resetsAt.
 
 ### Usage source
-CodexBar CLI only: `codexbar usage --format json --provider <id>`, plus a second separate invocation with `--all-accounts` for providers with `allAccounts: true`.
+CodexBar CLI only: `codexbar --format json --provider <id>`, plus a second separate invocation with `--all-accounts` for providers with `allAccounts: true`.
 Binary: env `CODEXBAR_PATH`, else `/opt/homebrew/bin/codexbar`, `/usr/local/bin/codexbar`, PATH.
-Each invocation runs in parallel with its own 20 s timeout and its own error. An `--all-accounts` error containing "does not support token accounts" or "No token accounts configured" is benign and ignored.
-Real output shapes (redacted) are in `Tests/PetCoreTests/Fixtures/`.
+Only providers with `enabled` (default true) are fetched. Each invocation runs in parallel with its own 20 s timeout and its own error. An `--all-accounts` error containing "does not support token accounts" or "No token accounts configured" is benign and ignored.
+Real output shapes (redacted) are in `Tests/PetCoreTests/Fixtures/codexbar/` (see its README).
+Fake binary for tests and UI work: `scripts/fake-codexbar` (set `CODEXBAR_PATH` to it and `FAKE_CODEXBAR_DIR` to a folder of `<provider>.json` / `<provider>-all.json`, optional `<provider>[-all].sleep` seconds and `.exit` code).
 
 ## 4. Socket protocol
 
@@ -159,11 +163,15 @@ config.json (every key optional):
 {
   "threshold": 90,
   "refreshSeconds": 300,
+  "fetchTimeoutSeconds": 20,
   "labels": { "personal@example.com": "Personal", "work@example.com": "Work" },
   "providers": [
     {"id": "claude", "allAccounts": true},
-    {"id": "codex", "allAccounts": true},
-    {"id": "gemini"}, {"id": "grok"}, {"id": "devin"}
+    {"id": "codex",  "allAccounts": true},
+    {"id": "cursor", "allAccounts": true},
+    {"id": "grok",   "allAccounts": true},
+    {"id": "gemini", "enabled": false},
+    {"id": "devin",  "enabled": false}
   ]
 }
 ```
