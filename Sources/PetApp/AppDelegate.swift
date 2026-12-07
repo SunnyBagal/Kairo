@@ -122,13 +122,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let pomodoro = self.pomodoro!
         let calendar = self.calendar!
         let paths = self.paths
+        let ui = self.ui!
         let startedAt = self.startedAt
         let server = PetServer(path: paths.socketURL.path) { request in
             switch request.op {
             case .ping:
                 return WireAck(ok: true, op: .ping)
             case .status:
-                return WireAck(ok: true, op: .status, status: await monitor.status(startedAt: startedAt))
+                var st = await monitor.status(startedAt: startedAt)
+                let skin = await MainActor.run { ui.spriteStatus }
+                st.sprites = try? PetUIBridge.convert(skin, to: SpriteStatus.self)
+                return WireAck(ok: true, op: .status, status: st)
             case .usage:
                 return WireAck(ok: true, op: .usage, readings: await monitor.readings)
             case .pomodoro:

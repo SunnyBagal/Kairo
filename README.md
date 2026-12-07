@@ -83,6 +83,80 @@ Notes:
 - **Ad-hoc signing:** an ad-hoc signed bundle gets a new identity every time it is rebuilt. macOS may ask again (or show AgentPet twice in System Settings > Privacy & Security > Calendars) after each `scripts/make-app`.
 - **Sprite sheet:** if `sprite-atlas.json` in Application Support points at an image in `~/Downloads` (or Desktop or Documents), the bundled app also needs Files and Folders access to that folder. Until you allow it, the app waits on that prompt at launch, before anything else runs.
 
+## Install and run
+
+You do every step below yourself. No script here installs, registers or edits anything outside this repo and `~/Library/Application Support/AgentPet`.
+
+### 1. Build and start the app
+
+```sh
+cd ~/Projects/agent-pet
+scripts/make-app                 # release build + dist/AgentPet.app (ad-hoc signed)
+pkill -f .build/release/PetApp   # stop a dev instance if one runs (only one pet can run)
+open dist/AgentPet.app
+pet status                       # or .build/release/pet status
+```
+
+- On the first launch, allow Calendar when macOS asks (for the reminders). See "Calendar reminders" below.
+- `pet status` also shows which art is in use (`sprites: ...`). If the atlas can't be read within 3 s, the built-in dragon stays and the reason is shown.
+- To get `pet` on your PATH: `ln -s ~/Projects/agent-pet/.build/release/pet /opt/homebrew/bin/pet`.
+
+### 2. Launch at login
+
+1. Open System Settings > General > Login Items & Extensions.
+2. Under "Open at Login", click **+** and pick `~/Projects/agent-pet/dist/AgentPet.app`.
+3. After each `scripts/make-app` the bundle is re-signed. If the pet stops starting at login, or Calendar asks again, remove and re-add it.
+
+There is no launchd agent for the app.
+
+### 3. Producers (agent events)
+
+Back up first. Every command below only copies a file:
+
+```sh
+ts=$(date +%Y%m%d-%H%M%S)
+cp ~/.claude/settings.json ~/.claude/settings.json.bak-$ts
+[ -f ~/.claude-b/settings.json ] && cp ~/.claude-b/settings.json ~/.claude-b/settings.json.bak-$ts
+cp ~/.codex/config.toml ~/.codex/config.toml.bak-$ts
+[ -f ~/Library/LaunchAgents/com.agentpet.gh-watch.plist ] && cp ~/Library/LaunchAgents/com.agentpet.gh-watch.plist ~/Desktop/gh-watch.plist.bak-$ts
+```
+
+1. **Claude Code hooks:**
+   - Merge the `hooks` object from `producers/claude-code-hooks/settings.snippet.json` into `~/.claude/settings.json`. Keep the rest of the file.
+   - Do the same for Work in `~/.claude-b/settings.json`.
+   - Test: `producers/claude-code-hooks/on-event.py --sample`.
+2. **Codex notify:**
+   - Put the `notify = [...]` line from `producers/codex-done/notify.snippet.toml` at the top level of `~/.codex/config.toml`, before any `[section]`.
+   - This replaces an existing `notify` value, so merge it by hand if you want to keep that one.
+   - Test: `producers/codex-done/on-done.py --sample`.
+3. **GitHub poller:**
+   ```sh
+   cp producers/gh-watch/com.agentpet.gh-watch.plist ~/Library/LaunchAgents/
+   sed -i '' "s#REPO#$HOME/Projects/agent-pet#g" ~/Library/LaunchAgents/com.agentpet.gh-watch.plist
+   launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.agentpet.gh-watch.plist
+   ```
+   - Test: `producers/gh-watch/gh-watch.py --sample`.
+   - Undo: `launchctl bootout gui/$(id -u)/com.agentpet.gh-watch`.
+
+More detail on each producer is in `producers/README.md`. To undo the Claude Code or Codex setup, copy the matching `.bak-<ts>` file back.
+
+### 4. Claude Work account
+
+The second Claude account needs its own config dir and alias. Follow `docs/claude-two-accounts.md`. Until then the Work card says "not set up".
+
+### 5. Turn providers on or off
+
+Edit `~/Library/Application Support/AgentPet/config.json`. Each provider has an entry in `providers`:
+
+```json
+{"id": "cursor", "enabled": true, "allAccounts": true}
+```
+
+- Set `"enabled": false` to hide a provider, or `true` to show it.
+- Known ids: `claude`, `codex`, `grok`, `antigravity` (on by default), `cursor`, `gemini`, `devin` (off by default).
+- The app re-reads the file on each usage refresh (every 5 minutes by default, `refreshSeconds`). The panel follows with no restart. Quit and reopen the app to apply it at once.
+- `pet usage --json` shows what is being read.
+
 ## Rules
 - Usage data comes only from the `codexbar` CLI. CodexBar runs inside a sandbox that denies writes to agent and CodexBar config directories, with Keychain access off. The app is read-only on every account.
 - Nothing is installed to /Applications. No launchd agents are registered, and ~/.claude/settings.json is not edited. Install snippets live in docs and you apply them yourself.

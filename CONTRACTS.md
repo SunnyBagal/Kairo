@@ -183,7 +183,7 @@ Requests:
 Ack (always a single line):
 ```json
 {"v":1,"ok":true,"op":"event","id":"<event id>","duplicate":false}
-{"v":1,"ok":true,"op":"status","status":{"version":"0.1.0","pid":123,"uptimeSeconds":42,"lastRefresh":"2026-12-07T15:32:20Z","accounts":4,"threshold":90}}
+{"v":1,"ok":true,"op":"status","status":{"version":"0.1.0","pid":123,"uptimeSeconds":42,"lastRefresh":"2026-12-07T15:32:20Z","accounts":4,"threshold":90,"sprites":{"skin":"atlas","state":"loaded","name":"Ember","reason":null}}}
 {"v":1,"ok":true,"op":"usage","readings":[ UsageReading, ... ]}
 {"v":1,"ok":true,"op":"cost","cost":[ CostSeries, ... ],"costRefreshedAt":"2026-12-07T17:19:35Z"}
 {"v":1,"ok":true,"op":"pomodoro","pomodoro":{"running":true,"phase":"work","endsAt":"...","remainingSeconds":1499,"workMinutes":25,"breakMinutes":5,"completedWork":0}}
@@ -191,6 +191,7 @@ Ack (always a single line):
 {"v":1,"ok":true,"op":"ping"}
 {"v":1,"ok":false,"error":"bad request: missing title"}
 ```
+`status.sprites` (v1.6, optional): `skin` `builtin|atlas`, `state` `builtin|loading|loaded|failed|timedOut`, `name`, `reason` (no file contents, basenames only). The atlas loads off the main thread with a 3 s limit; on failure the built-in dragon stays. `pet status` prints it as one line.
 Unknown `op` or invalid event: `ok:false` with a short error. The server never closes without a line unless the client sent nothing within 2 s.
 
 ## 5. `pet` CLI

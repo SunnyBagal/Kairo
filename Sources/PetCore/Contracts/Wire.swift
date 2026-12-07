@@ -29,14 +29,42 @@ public struct PetStatus: Codable, Sendable, Equatable {
     public var lastRefresh: Date?
     public var accounts: Int
     public var threshold: Double
+    /// v1.6: which pet art is showing (built-in dragon or a sprite atlas) and why. Absent from older apps.
+    public var sprites: SpriteStatus?
 
-    public init(version: String, pid: Int32, uptimeSeconds: Int, lastRefresh: Date?, accounts: Int, threshold: Double) {
+    public init(version: String, pid: Int32, uptimeSeconds: Int, lastRefresh: Date?, accounts: Int, threshold: Double,
+                sprites: SpriteStatus? = nil) {
+        self.sprites = sprites
         self.version = version
         self.pid = pid
         self.uptimeSeconds = uptimeSeconds
         self.lastRefresh = lastRefresh
         self.accounts = accounts
         self.threshold = threshold
+    }
+}
+
+/// The UI's sprite skin state (Bunny's SpriteSkinStatus). `reason` holds no file contents; paths as basename only.
+public struct SpriteStatus: Codable, Sendable, Equatable {
+    public enum Skin: String, Codable, Sendable { case builtin, atlas }
+    public enum State: String, Codable, Sendable { case builtin, loading, loaded, failed, timedOut }
+    public var skin: Skin
+    public var state: State
+    public var name: String?
+    public var reason: String?
+    public init(skin: Skin, state: State, name: String? = nil, reason: String? = nil) {
+        self.skin = skin; self.state = state; self.name = name; self.reason = reason
+    }
+
+    /// One line for `pet status`.
+    public var line: String {
+        switch state {
+        case .builtin: return "sprites: built-in dragon"
+        case .loading: return "sprites: built-in dragon (loading atlas\(name.map { " \($0)" } ?? ""))"
+        case .loaded: return "sprites: atlas \(name ?? "(unnamed)")"
+        case .failed: return "sprites: built-in dragon (atlas failed: \(reason ?? "unknown"))"
+        case .timedOut: return "sprites: built-in dragon (atlas timed out: \(reason ?? "over 3 s"))"
+        }
     }
 }
 

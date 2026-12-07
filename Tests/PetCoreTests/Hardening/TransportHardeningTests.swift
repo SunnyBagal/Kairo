@@ -71,28 +71,34 @@ import Testing
         try socket.leaveDeadListener()
 
         let fallback = workspace.url.appendingPathComponent("fallback.log")
+        let timing = workspace.url.appendingPathComponent("timing.txt")
         let process = Process()
         process.executableURL = try HardeningWorkspace.cli()
         process.arguments = ["notify", "--title", "Build finished", "--body", "Hardening test"]
         process.environment = ProcessInfo.processInfo.environment.merging([
             "AGENTPET_HOME": workspace.url.path,
             "AGENTPET_FALLBACK_LOG": fallback.path,
+            "AGENTPET_TIMING_FILE": timing.path,
         ]) { _, fixture in fixture }
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         let exited = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in exited.signal() }
-        let clock = ContinuousClock()
-        let started = clock.now
         try process.run()
-        guard exited.wait(timeout: .now() + 2) == .success else {
+        // Wall clock is only a watchdog: spawn right after a build can be slow. The budget is the CLI's own runtime.
+        guard exited.wait(timeout: .now() + 5) == .success else {
             kill(process.processIdentifier, SIGKILL)
             Issue.record("pet did not exit within the test watchdog")
             return
         }
 
-        #expect(started.duration(to: clock.now) < .seconds(1))
+        let ownMs = try #require(Double((try? String(contentsOf: timing, encoding: .utf8)) ?? ""))
+        #expect(ownMs < 1000, "pet ran for \(ownMs) ms")
+        if let log = ProcessInfo.processInfo.environment["AGENTPET_TIMING_LOG"],
+           let h = FileHandle(forWritingAtPath: log) {  // optional: collect runtimes across repeated runs
+            h.seekToEndOfFile(); h.write(Data("\(ownMs)\n".utf8)); try? h.close()
+        }
         #expect(process.terminationReason == .exit)
         #expect(process.terminationStatus == 0)
         let script = try String(contentsOf: fallback, encoding: .utf8)

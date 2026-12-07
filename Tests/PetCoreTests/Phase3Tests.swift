@@ -298,3 +298,15 @@ final class Box<T>: @unchecked Sendable {
         #expect(seen.all.count == 2 && seen.all[1] == nil)
     }
 }
+
+@Suite struct SpriteStatusTests {
+    @Test func decodesBunnysShapeAndOldStatus() throws {
+        let json = #"{"version":"0.1.0","pid":1,"uptimeSeconds":2,"lastRefresh":null,"accounts":5,"threshold":90,"sprites":{"skin":"builtin","state":"failed","name":null,"reason":"image not readable"}}"#
+        let s = try PetJSON.decoder().decode(PetStatus.self, from: Data(json.utf8))
+        #expect(s.sprites?.line == "sprites: built-in dragon (atlas failed: image not readable)")
+        let old = try PetJSON.decoder().decode(PetStatus.self, from: Data(#"{"version":"0.1.0","pid":1,"uptimeSeconds":2,"accounts":5,"threshold":90}"#.utf8))
+        #expect(old.sprites == nil)
+        #expect(SpriteStatus(skin: .atlas, state: .loaded, name: "Ember").line == "sprites: atlas Ember")
+        #expect(SpriteStatus(skin: .atlas, state: .timedOut).line == "sprites: built-in dragon (atlas timed out: over 3 s)")
+    }
+}

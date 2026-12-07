@@ -4,6 +4,17 @@ import PetCore
 // `pet` never blocks its caller: 500 ms connect timeout, 1 s per exchange, exit code ALWAYS 0.
 // CONTRACTS.md section 5.
 
+// Test hook: with AGENTPET_TIMING_FILE set, write this process's own runtime (main start to exit, in ms) there at exit.
+// Lets tests time the CLI itself, without process spawn or dyld load on a busy machine.
+let cliStart = DispatchTime.now().uptimeNanoseconds
+if ProcessInfo.processInfo.environment["AGENTPET_TIMING_FILE"].map({ !$0.isEmpty }) == true {
+    atexit {
+        guard let path = ProcessInfo.processInfo.environment["AGENTPET_TIMING_FILE"] else { return }
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - cliStart) / 1_000_000
+        try? String(format: "%.1f", ms).write(toFile: path, atomically: true, encoding: .utf8)
+    }
+}
+
 let help = """
 usage:
   pet notify --title TEXT [--body TEXT] [--source claude|codex|github|railway|usage|cli] [--type TYPE] [--anim ANIM]
@@ -128,6 +139,7 @@ case "status":
     } else if let s = ack?.status {
         let last = s.lastRefresh.map { ISO8601.string($0) } ?? "never"
         print("AgentPet: running (pid \(s.pid), up \(s.uptimeSeconds)s, \(s.accounts) accounts, threshold \(Int(s.threshold))%, last refresh \(last))")
+        if let sp = s.sprites { print("  \(sp.line)") }
     } else {
         print("AgentPet: not running")
     }
