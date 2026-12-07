@@ -62,7 +62,8 @@ final class PomodoroBadgeWindow: NSPanel {
         backgroundColor = .clear
         hasShadow = false
         level = .floating
-        collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        // No .fullScreenAuxiliary: the pet stays out of other apps' full-screen Spaces (e.g. a full-screen video).
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
         becomesKeyOnlyIfNeeded = true

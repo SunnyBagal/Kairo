@@ -23,6 +23,8 @@ final class PetController {
     let idle = IdleWatcher()
     let pomodoro = PomodoroModel()
     let pomodoroWindow: PomodoroBadgeWindow
+    /// v0.2.1: another app's borderless full-screen window covers the pet's screen (see FullScreenCover.swift).
+    let fullScreen = FullScreenCoverWatcher()
 
     var onRefreshRequested: (() -> Void)? {
         didSet { panelModel.onRefresh = onRefreshRequested }
@@ -39,7 +41,10 @@ final class PetController {
     private(set) var menuBar: MenuBarController?
     /// Launch at login (SMAppService, wired by the app). nil = not available.
     var loginItem: LoginItemHooks?
+    /// The user's own choice (menu "Hide Pet"), saved. A full-screen cover never changes it.
     private(set) var isPetHidden: Bool
+    /// Hidden for any reason: by the user, or while another app covers the pet's screen.
+    var isPetOffScreen: Bool { isPetHidden || fullScreen.isCovered }
     /// While set and in the future, events are recorded in Recent but show no bubble, play no sound and do
     /// not unhide or wake the pet. Saved, so a restart keeps the pause.
     private(set) var alertsPausedUntil: Date?
@@ -92,11 +97,20 @@ final class PetController {
         idle.onSleep = { [weak self] in
             self?.animator.sleepAndHold()
             self?.petWindow.setHoverTracking(false)
+            self?.updateFullScreenWatch()
         }
         idle.onWake = { [weak self] in
             guard let self else { return }
-            if !self.isPetHidden { self.petWindow.setHoverTracking(true) }
+            self.updateFullScreenWatch()
+            if !self.isPetOffScreen { self.petWindow.setHoverTracking(true) }
             self.animator.wakeUp()
+        }
+        fullScreen.petDisplay = { [weak self] in self?.petDisplayID() }
+        fullScreen.onChange = { [weak self] covered in
+            guard let self else { return }
+            if !covered { self.releaseHeldEvents() }
+            guard !self.isPetHidden else { return }
+            covered ? self.orderOutPet() : self.orderInPet()
         }
 
         let view = petWindow.spriteView
@@ -117,6 +131,7 @@ final class PetController {
         bubbleWindow.prewarm()
         animator.start()
         idle.start()
+        updateFullScreenWatch()
         loadAtlas()
         let sources = animator.library.sources.map { "\($0.key.rawValue)=\($0.value)" }.sorted().joined(separator: " ")
         let art = animator.library.skinName ?? PetResources.resourcesDir?.lastPathComponent ?? "none"
@@ -133,14 +148,21 @@ final class PetController {
             eventsDuringPause += 1
             return
         }
-        // A high-priority alert brings a hidden pet back.
+        // A high-priority alert brings a hidden pet back (but not over another app's full-screen window).
         if isPetHidden && event.priority == .high { showPet() }
         // Alerts and agent events wake a sleeping pet at once (no wake animation, the event anim plays).
         if idle.wakeForEvent() {
-            if !isPetHidden { petWindow.setHoverTracking(true) }
+            updateFullScreenWatch()
+            if !isPetOffScreen { petWindow.setHoverTracking(true) }
             animator.wakeInstantly()
         }
-        bubbles.add(event)
+        if fullScreen.isCovered && !isPetHidden {
+            // Fully hidden over a full-screen app: no bubble now; it appears when full screen ends.
+            heldWhileCovered.append(event)
+            if heldWhileCovered.count > Self.maxHeldEvents { heldWhileCovered.removeFirst() }
+        } else {
+            bubbles.add(event)
+        }
         panelModel.record(event)
         animator.play(event.anim)
         if event.priority == .high { sound.playAlert() }
@@ -180,6 +202,19 @@ final class PetController {
     func hidePet() {
         isPetHidden = true
         defaults.set(true, forKey: Self.hiddenDefaultsKey)
+        updateFullScreenWatch()
+        orderOutPet()
+    }
+
+    func showPet() {
+        isPetHidden = false
+        defaults.set(false, forKey: Self.hiddenDefaultsKey)
+        updateFullScreenWatch()  // checks at once: showing it over a full-screen video keeps it away
+        if !fullScreen.isCovered { orderInPet() }
+    }
+
+    /// The one path that takes the pet off screen: the menu's Hide Pet, and a full-screen cover.
+    private func orderOutPet() {
         panelWindow.hide()
         petWindow.setHoverTracking(false)
         bubbleWindow.orderOut(nil)
@@ -187,18 +222,44 @@ final class PetController {
         petWindow.orderOut(nil)
     }
 
-    func showPet() {
-        isPetHidden = false
-        defaults.set(false, forKey: Self.hiddenDefaultsKey)
+    /// Puts the pet back where it was (its frame never changes while it is off screen).
+    private func orderInPet() {
         petWindow.show()
         if animator.isSleeping { petWindow.setHoverTracking(false) }
         layoutBubbles()
         if pomodoro.state != nil { layoutPomodoro() }
     }
 
-    /// Opens the usage panel next to the pet, or under the menu bar item while the pet is hidden.
+    /// Events that arrived while a full-screen cover was up; shown as bubbles once it ends (oldest dropped).
+    private(set) var heldWhileCovered: [PetUIEvent] = []
+    static let maxHeldEvents = 20
+
+    private func releaseHeldEvents() {
+        let held = heldWhileCovered
+        heldWhileCovered.removeAll()
+        for event in held { bubbles.add(event) }
+    }
+
+    /// While the user shows the pet, the cover watcher listens for app/Space/screen changes (free), and polls
+    /// every 2 s only while the pet is awake. Hiding from the menu stops it and forgets a cover, so a later
+    /// Show Pet starts from a fresh check.
+    private func updateFullScreenWatch() {
+        if isPetHidden { fullScreen.stop(); fullScreen.reset(); return }
+        fullScreen.configure(observe: true, poll: !idle.isAsleep)
+    }
+
+    /// The pet's display. Works while the window is ordered out (frame only).
+    private func petDisplayID() -> CGDirectDisplayID? {
+        let f = petWindow.frame
+        let center = NSPoint(x: f.midX, y: f.midY)
+        let screen = NSScreen.screens.first { $0.frame.contains(center) }
+            ?? NSScreen.screens.max { $0.frame.intersection(f).area < $1.frame.intersection(f).area }
+        return screen.flatMap(FullScreenCoverWatcher.displayID(of:))
+    }
+
+    /// Opens the usage panel next to the pet, or under the menu bar item while the pet is off screen.
     func openPanel() {
-        let anchor = isPetHidden ? (menuBar?.buttonScreenRect ?? petWindow.frame) : petWindow.frame
+        let anchor = isPetOffScreen ? (menuBar?.buttonScreenRect ?? petWindow.frame) : petWindow.frame
         panelWindow.show(near: anchor)
     }
 
@@ -328,7 +389,7 @@ final class PetController {
     }
 
     private func layoutPomodoro() {
-        if isPetHidden { pomodoroWindow.orderOut(nil); return }
+        if isPetOffScreen { pomodoroWindow.orderOut(nil); return }
         pomodoroWindow.anchor = spriteScreenRect()
         pomodoroWindow.layoutNow()
     }
@@ -402,7 +463,7 @@ final class PetController {
     }
 
     private func layoutBubbles() {
-        if isPetHidden { bubbleWindow.orderOut(nil); return }
+        if isPetOffScreen { bubbleWindow.orderOut(nil); return }
         if pomodoro.state != nil { layoutPomodoro() }
         bubbleWindow.anchor = spriteScreenRect()
         bubbleWindow.setNeedsLayout()
@@ -459,4 +520,8 @@ final class ClosureMenuItem: NSMenuItem {
     required init(coder: NSCoder) { fatalError("not used") }
 
     @objc private func run() { handler() }
+}
+
+private extension NSRect {
+    var area: CGFloat { isNull ? 0 : width * height }
 }
