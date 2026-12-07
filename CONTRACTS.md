@@ -162,12 +162,12 @@ secrets. Tokens come from existing CLIs (`gh`, `railway`) at run time, never fro
 
 | Producer | Trigger | source | type | anim | priority | dedupeKey | ttl |
 |---|---|---|---|---|---|---|---|
-| `producers/claude-code-hook` | Claude Code `Stop` hook | `claude` | `agent.done` | `celebrate` | `normal` | `claude:<session_id>:stop` | 600 |
+| `producers/claude-code-hooks/on-event.py` | Claude Code `Stop` hook | `claude` | `agent.done` | `celebrate` | `normal` | `claude:<session_id>:stop` | 600 |
 | same script | Claude Code `Notification` hook (needs input / permission) | `claude` | `agent.waiting` | `alert` | `high` | `claude:<session_id>:waiting:<minute>` | 900 |
-| `producers/codex-notify` | Codex `notify` program, event `agent-turn-complete` | `codex` | `agent.done` | `celebrate` | `normal` | `codex:<turn-id>` | 600 |
-| `producers/github-watch` | polled with `gh` (you schedule it) | `github` | `ci.result` | `celebrate` on success, `alert` on failure | `normal`, `high` on failure | `github:<owner/repo>#<pr>:<head sha>:checks` | 86400 |
+| `producers/codex-done/on-done.py` | Codex `notify` program, event `agent-turn-complete` | `codex` | `agent.done` | `celebrate` | `normal` | `codex:<turn-id>` | 600 |
+| `producers/gh-watch/gh-watch.py` | polled with `gh` (you schedule it) | `github` | `ci.result` | `celebrate` on success, `alert` on failure | `normal`, `high` on failure | `github:<owner/repo>#<pr>:<head sha>:checks` | 86400 |
 | same script | review requested from you | `github` | `review.requested` | `alert` | `normal` | `github:<owner/repo>#<pr>:review` | 86400 |
-| `producers/railway-watch` | polled with `railway` CLI (you schedule it) | `railway` | `deploy.result` | `celebrate` on success, `alert` on failure | `normal`, `high` on failure | `railway:<service>:<deployment id>` | 86400 |
+| `producers/railway-watch` (not built: needs Sunny's Railway login decision) | polled with `railway` CLI (you schedule it) | `railway` | `deploy.result` | `celebrate` on success, `alert` on failure | `normal`, `high` on failure | `railway:<service>:<deployment id>` | 86400 |
 | (inside PetApp) | usage refresh | `usage` | `usage.alert` | `roar` | `high` | see section 2 | 3600 |
 
 - Titles name the project, bodies say what happened in one line: `agent-pet: PR #12 checks passed`.
@@ -188,7 +188,8 @@ AppSupport/
   pet.sock        socket (PetApp)
   config.json     user config; PetApp writes a default only if missing, never overwrites
   state.json      PetApp state, atomic write (temp file in same dir + rename)
-  logs/agentpet.log   optional, redacted, rotated at 1 MB
+  logs/agentpet.log   one line per accepted socket event: time, id, source, type, anim, priority, duplicate.
+                      No title or body. 0600, rotated at 1 MB to agentpet.log.1
 ```
 
 config.json (every key optional):

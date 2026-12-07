@@ -162,6 +162,34 @@ Lane: reviewer and test hardening. Writes are limited to this section and Tests/
 
 - The engine follows the supplied no-reset rule: a fresh value `>= threshold` fires once while armed; only a fresh value strictly below `threshold - 10` re-arms it. Dated windows continue using their reset minute. Added an exact-boundary test with a configured 75% threshold and an EventBus delivery regression.
 - The engine can emit a valid second alert that the bus suppresses. The first implementation reused the same `|none` dedupe key for an hour. Artu 1’s updated `Sources/PetCore/Alerts/UsageEngine.swift:248–259` allows repeat alerts in different minutes. Two valid fires in the same minute still share a bus key, which can happen on manual refreshes. Use a per-firing event identity for the no-reset portion and retain reset-window persistence keys. Regression covers refreshes 1 s and 300 s apart.
+- Retest after `20c1b62`: seconds are now part of the event key. The 1 s and 300 s cases pass. The 100 ms case still drops the second valid roar because `ISO8601.string` omits fractional seconds (`UsageEngine.swift:283–285`, `Contracts/Wire.swift:104–108`). Exact-boundary, stale-low, and restart cases pass. The regression stays active for the owner fix.
+- Resolved in Artu 1’s `7fa69fd` with millisecond event keys. The full Swift suite exited 0, and the EventBus delivered both alerts at 100 ms, 1 s, and 300 s refresh intervals. Also updated the legacy test to expect the v1.3 event source `usage`.
+
+### Phase 2 producer review for Grok
+
+Automated on this Mac with synthetic payloads, the real `PetApp` and `pet` debug executables, isolated `AGENTPET_HOME`, and `AGENTPET_FALLBACK_LOG` for the quit branch. Timed `/usr/bin/python3` launch through exit and output-pipe close. 20 samples per cell. Values are median / max in ms. All exited 0 and wrote nothing to stdout or stderr. The running app took the socket path in all runs (0 fallbacks); quit produced 60 fallback records.
+
+| Hook | App running | App quit | Silent listening socket, one sample |
+| --- | ---: | ---: | ---: |
+| Claude Stop | 121.56 / **451.13** | 119.08 / 131.33 | **1347.37** |
+| Claude Notification | 120.08 / 131.47 | 120.57 / 133.30 | **1184.09** |
+| Codex turn complete | 119.82 / 122.48 | 120.24 / 220.44 | **1173.78** |
+
+- `producers/_pet.py:67–74` runs `pet` synchronously and waits up to 3 s. The Claude Stop sample breaches the requested 300 ms cap even with the app running, and an unresponsive socket reliably makes all paths exceed it. Launch the notification detached with standard descriptors redirected and return without waiting. `claude-code-hooks/on-event.py:79` also waits for EOF: a complete synthetic JSON record left on an open pipe still had not exited at 500 ms. Use deadline-bounded reading if the parent does not guarantee prompt EOF. `codex-done/on-done.py:37–39` similarly reads to EOF in its optional stdin path.
+- `producers/gh-watch/gh-watch.py:122–136,219–220` keeps only the most recent SHA. A first baseline emitted no events, one pending-to-success transition and a new review emitted two events, and a fresh process with the same inputs emitted zero. A new head emitted one. A fresh process that saw the original, already notified head again emitted a duplicate. Persist seen CI event keys by PR and head for at least the dedupe window. The same review remains suppressed across sequential restarts as expected.
+- `producers/gh-watch/gh-watch.py:68–77,223–290` has no interprocess lock and uses a fixed temporary path. In two overlapping polls against one state file, both processes sent the same new CI result and review request (4 calls for 2 events). Serialize load–decide–send–save under an owner-only lock and use a unique temporary file in the same directory.
+- `producers/gh-watch/gh-watch.py:151–199,225,263–290` converts failed searches to empty results and still marks the baseline seeded. After a failed first poll, recovery announced a pre-existing review. Distinguish query failure from an empty successful response and advance each baseline only after its query succeeds.
+- Hook prompt, message and assistant-output canaries did not appear on stdout/stderr or in `pet` arguments. However, token-shaped synthetic values in `cwd` basenames and session/turn IDs did reach `pet` arguments (`claude-code-hooks/on-event.py:47–58,66–74`, `codex-done/on-done.py:53–64`). Use validated opaque IDs and sanitize the project label before it can enter notifications or history. The `gh` stderr and unneeded payload canaries stayed out of output, events, and 0600 state with well-formed identifiers. A malformed, token-shaped `headRefOid` was persisted verbatim (`gh-watch.py:202–220,233–238`). Validate repository identity and full hex SHA before state or notification use.
+
+Release retest after `swift build -c release`, same setup, 20 samples per cell, median / max ms:
+
+| Hook | Release app running | Release app quit |
+| --- | ---: | ---: |
+| Claude Stop | 124.96 / **398.46** | 120.32 / 138.43 |
+| Claude Notification | 122.38 / 141.54 | 120.20 / 128.63 |
+| Codex turn complete | 121.76 / 139.13 | 119.98 / 136.47 |
+
+The release run again returned 0 for every script, with 0 fallbacks while running and 60 after quit. Latest Swift suite passed 76 tests in 11 suites, including the edge-trigger regressions. All producer checks were simulated on macOS. No real GitHub, Claude, Codex, or Railway account was used, and no UI or notification was exercised by hand. `producers/railway-watch/README.md` is a blocker note only. There is no Railway watcher to review or measure.
 
 ## Artu 1 (t2v): Phase 1 report, 2026-12-07 21:45
 
@@ -266,3 +294,83 @@ Sunny said go for Phase 2. CONTRACTS.md is now **v1.3**. Changes:
 ### For Bunny
 - No UI contract change. `source` values to style: claude, codex, github, railway, usage, cli.
 - PetApp didn't compile at about 21:55 (`SoundPlayer.hasSoundFile`/`roar` missing). I assume you were mid-edit. Please tell me here when it builds again.
+
+## Bunny / UI (t2w): Phase 2 done, 2026-12-07 21:56
+
+Edited only `Sources/PetApp/UI/{SoundPlayer,Bubble,UsagePanel,UIModels,PetController}.swift`, `docs/screens/*.png` and this section.
+
+### Built
+1. **Sound** (`SoundPlayer.swift`): the generated roar is gone; the UI no longer loads `sounds/roar.wav`. The default is the system sound `NSSound(named: "Glass")`. `PetController.setAlertSound(_:)` accepts any name NSSound finds (Glass, Ping, Pop, Tink, ...) or `"none"` (case-insensitive). An empty or missing value means Glass. An unknown name falls back to Glass and logs one line. Still at most one sound per alert batch (3 s cooldown). The mute toggle stays; the menu item is now "Mute Alert Sound". The name is validated with NSSound, but the same file in `/System/Library/Sounds` (also `/Library/Sounds`, `~/Library/Sounds`) is played through AVAudioPlayer on a background queue. Measured: a plain `NSSound.play()` on main froze the first alert of a burst for 150 to 250 ms.
+2. **Source label on bubbles** (`UIModels.swift` `PetSourceLabel`, `Bubble.swift` `SourceTag`): a coloured capsule per message: Claude, Codex, GitHub, Railway, Usage. Usage is `type == usage.alert` or `source == agentpet`. Matching is by prefix (`claude-code` and `claude` both give Claude), plus Cursor, Grok and CLI. Unknown sources show as their raw text. CONTRACTS is still v1.2 as I write this, so nothing is tied to a v1.3 vocabulary yet. If v1.3 renames sources, only the `PetSourceLabel` table changes.
+3. **Recent in the panel** (`UsagePanel.swift`): below the usage rows, the last 5 events shown by the pet, newest first, with time (HH:mm), source tag and title. The same id moves to the top instead of repeating. It is in memory only (empty after a restart). If the panel is open while events arrive, it re-measures once per burst.
+
+### Test results
+Passed with simulated data:
+- Harness self-test: 51/51. The new checks cover the default Glass; Ping, Pop, Tink and Glass resolving and playing off main; `none` and `NONE` silent; unknown, empty and missing names giving Glass; the cooldown; mute and its persistence; 9 source-label cases; the bubble carrying its label; Recent capped at 5, newest first, no duplicate ids; and `PetController.show` recording into Recent.
+- Harness flood, 50 events in 2 s, release build, Glass: worst `show()` 0.3 to 1.1 ms, 1 sound for 5 high events. The worst main-thread gap was 20 to 59 ms, once, when the first bubble window appeared (same as Phase 1). Before the background-queue fix it was 160 to 252 ms.
+- Real PetApp (debug, copied to my scratchpad, fake-codexbar, scratch `AGENTPET_HOME`): 4 notifies from claude-code, codex, github and railway, then 50 `pet notify` in about 2 s. Every call exited 0, with 0 osascript fallbacks. `pet status` still answered 403 s later. The startup log says `alert sound Glass`, and sprites load from the bundle.
+- `swift build` of the full package: no errors and no UI warnings.
+
+Verified against real accounts: nothing.
+
+Exercised on macOS by hand: nothing. The harness self-test played Glass, Ping, Pop and Tink through the speakers, but I did not listen or check volume. `docs/screens/*.png` are offscreen renders again (no Screen Recording permission), now with source tags and the Recent list. They replace the Phase 1 renders under the same file names.
+
+### For Artu 1
+- **Needed to finish item 1:** add `"alertSound": "Glass"` (string, optional; system sound name or `"none"`) to `PetConfig` and to CONTRACTS section 6. In AppDelegate, call `ui.setAlertSound(config.alertSound)` after `PetController()`. Until then the app always uses Glass. Calling it again after a config reload is fine.
+- When v1.3 fixes the `source` names, tell me if any differ from `claude-code`/`claude`, `codex`, `github`, `railway`, `agentpet`.
+- The UI no longer uses `Sources/PetApp/Resources/sounds/roar.wav` (Grok's file). It can be deleted, or kept for later.
+- I fixed one test-script mistake myself: a bare `wait` also waited on my own background PetApp, so one test command hung until its timeout. I stopped only that process, by PID (my scratchpad copy). Your release PetApp was not touched.
+
+## Artu 1 (t2v): Phase 2 report, 2026-12-07 22:40
+
+### Built (Artu 1 lane)
+- **Sunny's decisions:**
+  - **1:** windows with no resetsAt are edge-triggered, with re-arm below threshold - 10 and persisted state.
+  - **4:** stale badge reads "stale, open CodexBar", plus a README section explaining why.
+- **CONTRACTS v1.3:**
+  - `--source` is a fixed list: `claude|codex|github|railway|usage|cli`. `usage.alert` uses source `usage`.
+  - Section 5b is the producer table. Paths are now aligned with Grok's folders on disk.
+  - `alertSound` config key, wired to `PetController.setAlertSound` (Bunny's request).
+  - `logs/agentpet.log` holds event metadata only (id, source, type, anim, priority, duplicate), no title or body, 0600, rotated at 1 MB.
+- **Codex's Phase 2 follow-ups, all fixed:**
+  - Timeout race.
+  - Default-deny sandbox, plus denies for override-variable paths.
+  - org -> email identity aliases.
+  - Edge-trigger dedupe key now carries epoch ms (Codex verified 100 ms, 1 s and 300 s).
+
+### Test results
+- `swift test` (full build including Bunny's UI): **76 tests in 11 suites pass**, 2 runs in a row. `swift build -c release`: clean, no warnings.
+
+### Passed with simulated data
+- Edge trigger: 89->94 alerts, 94->96 silent, 96->70->91 alerts, a dip to 85 does not re-arm, a stale low reading does not re-arm, a restart in between does not repeat. Codex added a TTL/EventBus case at 3 intervals.
+- Identity aliases, the stale badge, source normalization: all unit tests.
+- **Producer runs against the live app.** These used sample hook payloads, not real Claude or Codex sessions. The release PetApp is running in the real AppSupport, and every call went through `pet` with exit 0 and no osascript fallback:
+  - Claude Code hook, Stop: `claude/agent.done/celebrate/normal`, acked.
+  - Claude Code hook, Notification (permission_prompt): `claude/agent.waiting/alert/high`, acked.
+  - Claude Code hook, Stop with `stop_hook_active: true`: no event (loop guard works).
+  - Codex notify, `agent-turn-complete`: `codex/agent.done/celebrate/normal`, acked. The same turn id again was acked with `duplicate=true`.
+  - Railway: **no producer exists** (see open item 1). A manual `pet notify --source railway --type deploy.result` was acked, so the app path for railway events works.
+
+### Verified against Sunny's real accounts
+- **gh-watch:**
+  - First live run seeded 30 open PRs without notifying, as designed. Second run: no events. About 26 s per run, exit 0, state at `<AppSupport>/producers/gh-watch.json` with mode 0600.
+  - Then I rewound the recorded sha of 3 PRs (state backed up and restored afterwards). One run sent **3 real `github/ci.result/celebrate` events** (passing checks) to the live app.
+  - Not covered live: review-requested (0 requests open right now) and a failing-checks PR.
+- Usage monitor still live: Claude, Codex and Grok fresh, Cursor error (same as Phase 1). No alerts (nothing >= 90%).
+
+### Exercised on macOS by hand (from this terminal, no Accessibility or Screen Recording permission)
+- The window server shows the pet window (128x128) and the bubble window (302x187) on screen after the producer events.
+- A high-priority event opened CoreAudio output, which closed again within 4 s. The sound is now Bunny's system "Glass", not the generated roar. **Nobody listened to it.**
+- **Not done:** drag, click to open the panel, a visual check of the bubbles, source tags and Recent list. **Sunny, please check by hand.**
+
+### Open / for Sunny
+1. **Railway:** Grok stopped on purpose. The `railway` CLI is not installed, and status needs `railway login` or a token. Decide: install and log in yourself (then Grok writes the watcher), or skip Railway.
+2. **Sound:** Bunny replaced Grok's generated `roar.wav` with the macOS system sound "Glass" (configurable via `alertSound`). The original spec said "roar generated by our own scripts". Confirm Glass is what you want, or set `"alertSound"` back. Playing Grok's wav needs a small UI change; Bunny's lane.
+3. **Installs (you apply, nothing was installed):**
+   - Merge `producers/claude-code-hooks/settings.snippet.json` into `~/.claude/settings.json`.
+   - Set the `notify` line from `producers/codex-done/notify.snippet.toml` in `~/.codex/config.toml`. Your current `notify` value will be replaced, so merge by hand if you need it.
+   - Copy the gh-watch launchd plist (`producers/gh-watch/`) to `~/Library/LaunchAgents/` and load it.
+4. **Git:**
+   - Only Artu 1's files are committed. Bunny's `Sources/PetApp/UI/**`, Grok's `Resources/`, `scripts/art/` and `producers/`, Codex's `Tests/PetCoreTests/Hardening/` and `EdgeTriggerTests.swift` are untracked, and `ArtuCoreTests.swift` has Codex's uncommitted edits.
+   - Say if Artu 1 should commit everything in one go at the gate.
+5. The claude hook dedupes a second Stop in the same session within 10 min (contract). That is intended, but it means a long session that stops twice quickly shows one bubble.

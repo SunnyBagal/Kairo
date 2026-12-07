@@ -63,6 +63,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func startServer() {
         let bus = self.bus
+        let eventLog = EventLog(url: paths.logURL)
         let monitor = self.monitor!
         let startedAt = self.startedAt
         let server = PetServer(path: paths.socketURL.path) { request in
@@ -80,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     return .failure("bad request: \(err)")
                 case .success(let e):
                     let accepted = await MainActor.run { bus.post(e) }
+                    eventLog.append(e, duplicate: !accepted)
                     return WireAck(ok: true, op: .event, id: e.id, duplicate: !accepted)
                 }
             }
@@ -93,6 +95,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } catch {
             // The pet still works without the socket; producers fall back to macOS notifications.
             NSLog("AgentPet: socket unavailable: %@", String(describing: error))
+        }
+    }
+}
+
+/// CONTRACTS section 6 `logs/agentpet.log`: one line per accepted socket event. Metadata only (no title, no
+/// body), 0600, rotated at 1 MB to agentpet.log.1.
+final class EventLog: @unchecked Sendable {
+    private let url: URL
+    private let queue = DispatchQueue(label: "AgentPet.eventlog")
+
+    init(url: URL) { self.url = url }
+
+    func append(_ e: PetEvent, duplicate: Bool) {
+        let line = "\(ISO8601.string(Date())) event id=\(e.id) source=\(e.source) type=\(e.type) anim=\(e.anim.rawValue) priority=\(e.priority.rawValue) duplicate=\(duplicate)\n"
+        queue.async { [url] in
+            let fm = FileManager.default
+            try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                    attributes: [.posixPermissions: 0o700])
+            if let size = (try? fm.attributesOfItem(atPath: url.path))?[.size] as? Int, size > 1_000_000 {
+                let old = url.appendingPathExtension("1")
+                try? fm.removeItem(at: old)
+                try? fm.moveItem(at: url, to: old)
+            }
+            if !fm.fileExists(atPath: url.path) {
+                fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+            }
+            if let h = FileHandle(forWritingAtPath: url.path) {
+                h.seekToEndOfFile()
+                h.write(Data(line.utf8))
+                try? h.close()
+            }
         }
     }
 }
