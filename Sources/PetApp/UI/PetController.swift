@@ -19,6 +19,9 @@ final class PetController {
     let panelModel: UsagePanelModel
     let panelWindow: UsagePanelWindow
     let sound: SoundPlayer
+    let idle = IdleWatcher()
+    let pomodoro = PomodoroModel()
+    let pomodoroWindow: PomodoroBadgeWindow
 
     var onRefreshRequested: (() -> Void)? {
         didSet { panelModel.onRefresh = onRefreshRequested }
@@ -32,6 +35,7 @@ final class PetController {
         petWindow = PetWindow(animator: animator, defaults: defaults)
         bubbleWindow = BubbleWindow(store: bubbles)
         panelWindow = UsagePanelWindow(model: panelModel)
+        pomodoroWindow = PomodoroBadgeWindow(model: pomodoro)
         self.sound = sound
 
         panelModel.isMuted = sound.isMuted
@@ -46,8 +50,17 @@ final class PetController {
         bubbles.onChange = { [weak self] in self?.layoutBubbles() }
         panelModel.onLayoutChange = { [weak self] in self?.refitPanelSoon() }
 
+        idle.onSleep = { [weak self] in
+            self?.animator.sleepAndHold()
+            self?.petWindow.setHoverTracking(false)
+        }
+        idle.onWake = { [weak self] in
+            self?.petWindow.setHoverTracking(true)
+            self?.animator.wakeUp()
+        }
+
         let view = petWindow.spriteView
-        view.onClick = { [weak self] in self?.togglePanel() }
+        view.onClick = { [weak self] in self?.idle.wake(byEvent: false); self?.togglePanel() }
         view.onDragBegan = { [weak self] in self?.panelWindow.hide() }
         view.onDragEnded = { [weak self] in self?.layoutBubbles() }
         view.menuProvider = { [weak self] in self?.contextMenu() }
@@ -56,8 +69,10 @@ final class PetController {
     func start() {
         petWindow.show()
         petWindow.addChildWindow(bubbleWindow, ordered: .above)
+        petWindow.addChildWindow(pomodoroWindow, ordered: .above)
         bubbleWindow.prewarm()
         animator.start()
+        idle.start()
         let sources = animator.library.sources.map { "\($0.key.rawValue)=\($0.value)" }.sorted().joined(separator: " ")
         let art = animator.library.skinName ?? PetResources.resourcesDir?.lastPathComponent ?? "none"
         NSLog("AgentPet UI: resources %@; sprites %@; alert sound %@", art, sources, sound.soundName)
@@ -67,6 +82,11 @@ final class PetController {
     // MARK: Events
 
     func show(event: PetUIEvent) {
+        // Alerts and agent events wake a sleeping pet at once (no wake animation, the event anim plays).
+        if idle.wakeForEvent() {
+            petWindow.setHoverTracking(true)
+            animator.wakeInstantly()
+        }
         bubbles.add(event)
         panelModel.record(event)
         animator.play(event.anim)
@@ -99,6 +119,58 @@ final class PetController {
     func updateUsage(_ readings: [PetUsageReading], threshold: Double, lastRefresh: Date?) {
         panelModel.update(readings: readings, threshold: threshold, lastRefresh: lastRefresh)
         if panelWindow.isVisible { refitPanelSoon() }
+    }
+
+    // MARK: Phase 3
+
+    /// config.json `idle.minutes` (default 10; 0 disables sleeping).
+    func setIdleMinutes(_ minutes: Double) {
+        idle.idleMinutes = minutes
+    }
+
+    /// Running pomodoro (phase + end time), or nil when stopped. The badge counts down on its own.
+    func updatePomodoro(_ state: PetPomodoroUIState?) {
+        guard pomodoro.state != state else { return }
+        pomodoro.state = state
+        layoutPomodoro()
+    }
+
+    /// Bridge for PetCore's pomodoro state: any Encodable with {phase, endsAt}, or nil.
+    func updatePomodoro<S: Encodable>(core: S?) {
+        guard let core else { return updatePomodoro(nil) }
+        // v1.6 PomodoroStatus: {running, phase, endsAt, ...}. Not running, or no end time = stopped.
+        if let p = try? PetUIBridge.convert(core, to: PomodoroRunningProbe.self), p.running == false || p.endsAt == nil {
+            return updatePomodoro(nil)
+        }
+        do { updatePomodoro(try PetUIBridge.convert(core, to: PetPomodoroUIState.self)) } catch {
+            NSLog("AgentPet UI: pomodoro state does not match {phase, endsAt}: %@", String(describing: error))
+        }
+    }
+
+    /// Clicking the badge. The app stops the timer in PetCore and then calls updatePomodoro(nil).
+    var onPomodoroStop: (() -> Void)? {
+        get { pomodoro.onStop }
+        set { pomodoro.onStop = newValue }
+    }
+
+    /// Next calendar event within 12 h for the panel's top line, or nil to hide it.
+    func updateNextEvent(_ event: PetCalendarUIEvent?) {
+        guard panelModel.nextEvent != event else { return }
+        panelModel.nextEvent = event
+        if panelWindow.isVisible { refitPanelSoon() }
+    }
+
+    /// Bridge for PetCore's next event: any Encodable with {title, startsAt, endsAt?}, or nil.
+    func updateNextEvent<E: Encodable>(core: E?) {
+        guard let core else { return updateNextEvent(nil) }
+        do { updateNextEvent(try PetUIBridge.convert(core, to: PetCalendarUIEvent.self)) } catch {
+            NSLog("AgentPet UI: next event does not match {title, startsAt}: %@", String(describing: error))
+        }
+    }
+
+    private func layoutPomodoro() {
+        pomodoroWindow.anchor = spriteScreenRect()
+        pomodoroWindow.layoutNow()
     }
 
     /// config.json enabled providers, in config order. The panel builds exactly these cards.
@@ -167,6 +239,7 @@ final class PetController {
     }
 
     private func layoutBubbles() {
+        if pomodoro.state != nil { layoutPomodoro() }
         bubbleWindow.anchor = spriteScreenRect()
         bubbleWindow.setNeedsLayout()
     }
@@ -200,6 +273,9 @@ final class PetController {
         return menu
     }
 }
+
+/// v1.6 PomodoroStatus fields that decide "stopped" (running false, or no end time).
+private struct PomodoroRunningProbe: Decodable { var running: Bool?; var endsAt: Date? }
 
 /// NSMenuItem that runs a closure, so the menu needs no responder-chain selectors.
 @MainActor

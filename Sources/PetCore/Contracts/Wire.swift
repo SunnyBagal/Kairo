@@ -7,15 +7,18 @@ public let maxLineBytes = 64 * 1024
 public let maxAckBytes = 1024 * 1024
 
 public struct WireRequest: Codable, Sendable {
-    public enum Op: String, Codable, Sendable { case event, status, usage, ping, cost }
+    public enum Op: String, Codable, Sendable { case event, status, usage, ping, cost, pomodoro, calendar }
     public var v: Int
     public var op: Op
     public var event: PetEvent?
+    /// v1.6, op `pomodoro`.
+    public var pomodoro: PomodoroCommand?
 
-    public init(op: Op, event: PetEvent? = nil) {
+    public init(op: Op, event: PetEvent? = nil, pomodoro: PomodoroCommand? = nil) {
         self.v = petProtocolVersion
         self.op = op
         self.event = event
+        self.pomodoro = pomodoro
     }
 }
 
@@ -49,10 +52,16 @@ public struct WireAck: Codable, Sendable {
     /// v1.4, op `cost`.
     public var cost: [CostSeries]?
     public var costRefreshedAt: Date?
+    /// v1.6, ops `pomodoro` and `calendar`.
+    public var pomodoro: PomodoroStatus?
+    public var calendar: CalendarStatus?
 
     public init(ok: Bool, op: WireRequest.Op? = nil, id: String? = nil, duplicate: Bool? = nil,
                 status: PetStatus? = nil, readings: [UsageReading]? = nil, error: String? = nil,
-                cost: [CostSeries]? = nil, costRefreshedAt: Date? = nil) {
+                cost: [CostSeries]? = nil, costRefreshedAt: Date? = nil,
+                pomodoro: PomodoroStatus? = nil, calendar: CalendarStatus? = nil) {
+        self.pomodoro = pomodoro
+        self.calendar = calendar
         self.cost = cost
         self.costRefreshedAt = costRefreshedAt
         self.v = petProtocolVersion

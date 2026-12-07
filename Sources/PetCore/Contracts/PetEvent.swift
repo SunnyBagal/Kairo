@@ -17,7 +17,8 @@ public struct PetEvent: Codable, Sendable, Hashable, Identifiable {
 
     public static let defaultTTL = 300
     /// CONTRACTS v1.3 source list. Unknown (but well-formed) sources are accepted and shown as `cli`.
-    public static let knownSources: Set<String> = ["claude", "codex", "github", "railway", "usage", "cli"]
+    /// v1.6 adds `calendar` (NextEventMonitor reminders).
+    public static let knownSources: Set<String> = ["claude", "codex", "github", "railway", "usage", "cli", "calendar"]
     public static let knownTypes: Set<String> = [
         "usage.alert", "agent.done", "agent.waiting", "ci.result", "review.requested",
         "deploy.result", "calendar.next", "pomodoro.tick", "notify",

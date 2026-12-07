@@ -149,6 +149,11 @@ final class SpriteAnimator {
     private var timer: Timer?
     private var restingState: PetAnimState = .idle
     let fps: Double
+    /// Phase 3 idle sleep: the sleep animation plays once, then its last frame is held and the frame
+    /// timer is stopped (no timer fires while the pet sleeps).
+    private(set) var isSleeping = false
+    /// true while a held frame is shown and the timer is off.
+    private(set) var isHolding = false
 
     var currentFrame: SpriteFrame? {
         let f = library.frames(for: state)
@@ -177,6 +182,40 @@ final class SpriteAnimator {
 
     func stop() { timer?.invalidate(); timer = nil }
 
+    var isTimerRunning: Bool { timer != nil }
+
+    /// Fall asleep: play `sleep` once and hold its last frame. A one-shot in progress (e.g. a roar)
+    /// finishes first, then the pet goes to sleep.
+    func sleepAndHold() {
+        isSleeping = true
+        restingState = .sleep
+        if state.loops { switchTo(.sleep) }
+        resume()
+    }
+
+    /// Input woke the pet: play `wake` once, then idle.
+    func wakeUp() {
+        guard isSleeping else { return }
+        isSleeping = false
+        restingState = .idle
+        switchTo(.wake)
+        resume()
+    }
+
+    /// An alert or agent event woke the pet: no wake animation, the caller plays the event's anim now.
+    func wakeInstantly() {
+        guard isSleeping else { return }
+        isSleeping = false
+        restingState = .idle
+        if state == .sleep { switchTo(.idle) }
+        resume()
+    }
+
+    private func resume() {
+        isHolding = false
+        start()
+    }
+
     func reload(_ library: SpriteLibrary) {
         self.library = library
         frameIndex = 0
@@ -186,6 +225,7 @@ final class SpriteAnimator {
     /// Looping states replace the resting state. A one-shot interrupts a looping state or a one-shot of
     /// lower-or-equal rank; a lower-rank one-shot never cuts a roar short.
     func play(_ next: PetAnimState) {
+        if isHolding { resume() }
         if next.loops {
             restingState = next
             if state.loops || state == next { switchTo(next) }
@@ -205,6 +245,11 @@ final class SpriteAnimator {
         let count = library.frames(for: state).count
         if frameIndex + 1 < count {
             frameIndex += 1
+        } else if state == .sleep && isSleeping {
+            // Last sleep frame reached: hold it and stop the frame timer.
+            isHolding = true
+            stop()
+            return
         } else if state.loops {
             frameIndex = 0
         } else {

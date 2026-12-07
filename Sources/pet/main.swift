@@ -11,6 +11,10 @@ usage:
   pet status [--json]
   pet usage --json
   pet cost [--json]
+  pet pomodoro start [WORK] [BREAK]   minutes; also work=50 break=10; defaults from config.json (25 / 5)
+  pet pomodoro stop
+  pet pomodoro status [--json]
+  pet calendar [--json]               calendar access and the next events (12 h)
   pet --help
 
 anim: idle|alert|roar|celebrate|sleep|wake. If AgentPet is not running, notify falls back to a macOS notification.
@@ -170,6 +174,62 @@ case "cost":
             print("\(s.label.padding(toLength: 26, withPad: " ", startingAt: 0)) \(s.attribution.rawValue.padding(toLength: 12, withPad: " ", startingAt: 0)) \(s.days.count)d  \(s.totalTokens) tokens  \(total)")
         }
         if !out.running { print("(AgentPet not running: saved cost history)") }
+    }
+
+case "pomodoro":
+    let rest = Array(argv.dropFirst())
+    let sub = rest.first ?? "status"
+    var nums: [Int] = []
+    var named: [String: Int] = [:]
+    for a in rest.dropFirst() where !a.hasPrefix("--") {
+        if let eq = a.firstIndex(of: "="), let n = Int(a[a.index(after: eq)...]) { named[String(a[..<eq])] = n }
+        else if let n = Int(a) { nums.append(n) }
+        else { stderr("pet pomodoro: ignoring \(a)") }
+    }
+    let action: PomodoroCommand.Action
+    switch sub {
+    case "start": action = .start
+    case "stop": action = .stop
+    case "status": action = .status
+    default:
+        stderr("pet pomodoro: use start [WORK] [BREAK] | stop | status")
+        exit(0)
+    }
+    let cmd = PomodoroCommand(action: action, workMinutes: named["work"] ?? nums.first,
+                              breakMinutes: named["break"] ?? (nums.count > 1 ? nums[1] : nil))
+    let ack = try? PetClient.send(WireRequest(op: .pomodoro, pomodoro: cmd), socketPath: sock)
+    var st = ack?.pomodoro
+    if ack == nil {
+        // App down: start/stop need the app (it owns the timer); status reads the saved timer.
+        if action != .status { print("AgentPet: not running, pomodoro not changed. Start AgentPet first.") }
+        let saved = (try? Data(contentsOf: paths.pomodoroURL)).flatMap { try? PetJSON.decoder().decode(PomodoroState.self, from: $0) }
+        st = Pomodoro.status(saved, now: Date())
+    } else if let a = ack, !a.ok {
+        stderr("pet pomodoro: \(a.error ?? "rejected")")
+    }
+    if flags["json"] != nil {
+        if let st { printJSON(st) }
+    } else if let st {
+        if st.running, let phase = st.phase, let left = st.remainingSeconds {
+            print("Pomodoro: \(phase), \(left / 60)m \(left % 60)s left (work \(st.workMinutes ?? 0) / break \(st.breakMinutes ?? 0), \(st.completedWork ?? 0) done)")
+        } else {
+            print("Pomodoro: stopped")
+        }
+    }
+
+case "calendar":
+    if let ack = try? PetClient.send(WireRequest(op: .calendar), socketPath: sock), let c = ack.calendar {
+        if flags["json"] != nil {
+            printJSON(c)
+        } else {
+            print("Calendar: \(c.enabled ? "on" : "off"), access \(c.authorization.rawValue), reminders \(c.reminderMinutes.map(String.init).joined(separator: ", ")) min")
+            let f = DateFormatter()
+            f.dateFormat = "HH:mm"
+            for e in c.upcoming { print("  \(f.string(from: e.start))  \(e.title)") }
+            if c.authorization == .noUsageString { print("  (run AgentPet.app from scripts/make-app to use the calendar)") }
+        }
+    } else {
+        print("AgentPet: not running")
     }
 
 case "--help", "-h", "help":

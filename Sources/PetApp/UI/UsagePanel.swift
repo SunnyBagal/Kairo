@@ -11,6 +11,8 @@ final class UsagePanelModel {
     private(set) var readings: [PetUsageReading] = []
     private(set) var history: [PetCostSeries] = []
     private(set) var sections: [ProviderSection] = UsageLayout.build(readings: [], history: [])
+    /// Phase 3: next calendar event within 12 h, nil when calendar is off or nothing is coming.
+    var nextEvent: PetCalendarUIEvent?
     /// Enabled providers from config.json, in config order. nil until the app passes it.
     private(set) var enabledProviders: [String]?
     var threshold: Double = 90
@@ -141,8 +143,17 @@ struct PanelHeader: View {
     let model: UsagePanelModel
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let e = model.nextEvent {
+                NextEventLine(event: e)
+            }
+            controls
+        }
+    }
+
+    private var controls: some View {
         @Bindable var model = model
-        HStack(spacing: 8) {
+        return HStack(spacing: 8) {
             Text("Usage").font(.system(size: 13, weight: .semibold))
             Picker("Chart", selection: $model.metric) {
                 ForEach(ChartMetric.allCases) { Text($0.title).tag($0) }
@@ -170,6 +181,30 @@ struct PanelHeader: View {
             .accessibilityLabel(model.isMuted ? "Unmute" : "Mute")
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
+    }
+}
+
+/// Phase 3 panel top line: "Interview with X in 42 min". Hidden past the 12 h horizon or once over.
+struct NextEventLine: View {
+    let event: PetCalendarUIEvent
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { ctx in
+            if let line = event.line(at: ctx.date) {
+                HStack(spacing: 6) {
+                    Image(systemName: "calendar").font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(line.when == "now" ? Color.orange : Color.secondary)
+                    Text(line.title).font(.system(size: 11, weight: .medium)).lineLimit(1).truncationMode(.tail)
+                    Text(line.when).font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(line.when == "now" ? Color.orange : Color.secondary)
+                        .fixedSize()
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 2)
+                .help("\(line.title) \(line.when)")
+                .accessibilityElement(children: .combine)
+            }
+        }
     }
 }
 

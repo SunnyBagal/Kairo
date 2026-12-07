@@ -183,6 +183,7 @@ struct SourceTag: View {
         case "Codex": Color(red: 0.25, green: 0.55, blue: 0.85)
         case "GitHub": Color(red: 0.55, green: 0.45, blue: 0.85)
         case "Railway": Color(red: 0.75, green: 0.35, blue: 0.75)
+        case "Calendar": Color(red: 0.95, green: 0.55, blue: 0.15)
         default: Color.secondary
         }
     }

@@ -11,6 +11,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let bus = EventBus()
     private var monitor: UsageMonitor!
     private var costMonitor: CostMonitor!
+    private var pomodoro: PomodoroMonitor!
+    private var calendar: NextEventMonitor!
     private var server: PetServer?
     private var ui: PetController!
 
@@ -22,8 +24,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let (config, _) = PetConfig.load(paths: paths)
         if let sound = config.alertSound { ui.setAlertSound(sound) }
         ui.setEnabledProviders(config.enabledProviders.map(\.id))
+        ui.setIdleMinutes(Double(config.idle.minutes))
         monitor = UsageMonitor(paths: paths, expected: UsageMonitor.claudeDirAccounts)
         costMonitor = CostMonitor(paths: paths)
+        pomodoro = PomodoroMonitor(paths: paths)
+        calendar = NextEventMonitor(paths: paths)
 
         // Bus -> UI.
         // UI work is queued, so the socket ack (dedupe decision only) stays well inside 200 ms.
@@ -39,9 +44,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             await monitor.setOnUpdate { update in
                 // config.json is re-read on every refresh, so the enabled list can change without a restart.
-                let enabled = PetConfig.load(paths: paths, createIfMissing: false).0.enabledProviders.map(\.id)
+                let cfg = PetConfig.load(paths: paths, createIfMissing: false).0
+                let enabled = cfg.enabledProviders.map(\.id)
                 await MainActor.run {
                     ui.setEnabledProviders(enabled)
+                    ui.setIdleMinutes(Double(cfg.idle.minutes))
                     ui.updateUsage(coreReadings: update.readings, threshold: update.threshold, lastRefresh: update.lastRefresh)
                     if let alert = update.alertEvent { bus.post(alert) }
                 }
@@ -66,6 +73,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await costMonitor.start()
         }
 
+        // Pomodoro (resumes a saved timer) and calendar reminders: their events go through the bus like socket events,
+        // so dedupe and the UI's sound rules apply (priority high -> alert sound, never roar).
+        let pomodoro = self.pomodoro!
+        let calendar = self.calendar!
+        Task {
+            await pomodoro.setOnEvent { e in _ = await MainActor.run { bus.post(e) } }
+            await pomodoro.setOnChange { st in
+                await MainActor.run {
+                    if st.running { ui.updatePomodoro(core: st) } else { ui.updatePomodoro(core: nil as PomodoroStatus?) }
+                }
+            }
+            let resumed = await pomodoro.status()  // a timer saved before a restart
+            await MainActor.run { if resumed.running { ui.updatePomodoro(core: resumed) } }
+            await pomodoro.startLoop()
+            await calendar.setOnEvent { e in _ = await MainActor.run { bus.post(e) } }
+            await calendar.setOnNext { next in
+                await MainActor.run {
+                    if let next { ui.updateNextEvent(core: next) } else { ui.updateNextEvent(core: nil as NextEventSummary?) }
+                }
+            }
+            await calendar.start()
+        }
+        ui.onPomodoroStop = { Task { _ = await pomodoro.stop() } }
+
         // Manual refresh from the panel.
         let monitor = self.monitor!
         ui.onRefreshRequested = { Task { await monitor.refresh() } }
@@ -78,7 +109,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         server?.stop()
         let monitor = self.monitor
         let costMonitor = self.costMonitor
-        Task { await monitor?.stop(); await costMonitor?.stop() }
+        let pomodoro = self.pomodoro
+        let calendar = self.calendar
+        Task { await monitor?.stop(); await costMonitor?.stop(); await pomodoro?.stopLoop(); await calendar?.stop() }
     }
 
     private func startServer() {
@@ -86,6 +119,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let eventLog = EventLog(url: paths.logURL)
         let monitor = self.monitor!
         let costMonitor = self.costMonitor!
+        let pomodoro = self.pomodoro!
+        let calendar = self.calendar!
+        let paths = self.paths
         let startedAt = self.startedAt
         let server = PetServer(path: paths.socketURL.path) { request in
             switch request.op {
@@ -95,6 +131,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return WireAck(ok: true, op: .status, status: await monitor.status(startedAt: startedAt))
             case .usage:
                 return WireAck(ok: true, op: .usage, readings: await monitor.readings)
+            case .pomodoro:
+                guard let cmd = request.pomodoro else { return .failure("bad request: missing pomodoro") }
+                let st: PomodoroStatus
+                switch cmd.action {
+                case .start:
+                    let cfg = PetConfig.load(paths: paths, createIfMissing: false).0.pomodoro
+                    st = await pomodoro.start(work: cmd.workMinutes ?? cfg.work, rest: cmd.breakMinutes ?? cfg.rest)
+                case .stop:
+                    st = await pomodoro.stop()
+                case .status:
+                    st = await pomodoro.status()
+                }
+                return WireAck(ok: true, op: .pomodoro, pomodoro: st)
+            case .calendar:
+                return WireAck(ok: true, op: .calendar, calendar: await calendar.status())
             case .cost:
                 return WireAck(ok: true, op: .cost, cost: await costMonitor.series,
                                costRefreshedAt: await costMonitor.lastRefresh)

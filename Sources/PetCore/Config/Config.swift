@@ -25,6 +25,47 @@ public struct ProviderSpec: Codable, Sendable, Hashable {
     }
 }
 
+/// v1.6 `pomodoro` block: minutes per phase.
+public struct PomodoroConfig: Codable, Sendable, Equatable {
+    public var work: Int = 25
+    public var rest: Int = 5
+    public init(work: Int = 25, rest: Int = 5) { self.work = work; self.rest = rest }
+    enum CodingKeys: String, CodingKey { case work, rest = "break" }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        work = min(Pomodoro.workRange.upperBound, max(Pomodoro.workRange.lowerBound, try c.decodeIfPresent(Int.self, forKey: .work) ?? 25))
+        rest = min(Pomodoro.breakRange.upperBound, max(Pomodoro.breakRange.lowerBound, try c.decodeIfPresent(Int.self, forKey: .rest) ?? 5))
+    }
+}
+
+/// v1.6 `calendar` block.
+public struct CalendarConfig: Codable, Sendable, Equatable {
+    public var enabled: Bool = true
+    /// Minutes before start; 1...240, unique, at most 5. Default [15, 5].
+    public var reminderMinutes: [Int] = [15, 5]
+    public init(enabled: Bool = true, reminderMinutes: [Int] = [15, 5]) { self.enabled = enabled; self.reminderMinutes = reminderMinutes }
+    enum CodingKeys: String, CodingKey { case enabled, reminderMinutes }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        var seen = Set<Int>()
+        let mins = (try c.decodeIfPresent([Int].self, forKey: .reminderMinutes) ?? [15, 5])
+            .filter { (1...240).contains($0) && seen.insert($0).inserted }
+        reminderMinutes = Array(mins.sorted(by: >).prefix(5))
+    }
+}
+
+/// v1.6 `idle` block: minutes without activity before the pet sleeps (UI lane).
+public struct IdleConfig: Codable, Sendable, Equatable {
+    public var minutes: Int = 10
+    public init(minutes: Int = 10) { self.minutes = minutes }
+    enum CodingKeys: String, CodingKey { case minutes }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        minutes = min(240, max(1, try c.decodeIfPresent(Int.self, forKey: .minutes) ?? 10))
+    }
+}
+
 /// config.json (CONTRACTS.md section 6). Every key optional.
 public struct PetConfig: Codable, Sendable, Equatable {
     public var threshold: Double
@@ -43,6 +84,10 @@ public struct PetConfig: Codable, Sendable, Equatable {
     public var costDays: Int = 7
     /// v1.4: per `codexbar cost` invocation. Default 120 s (a cold log scan is slow), 10...300.
     public var costTimeoutSeconds: Double = 120
+    /// v1.6.
+    public var pomodoro = PomodoroConfig()
+    public var calendar = CalendarConfig()
+    public var idle = IdleConfig()
 
     public static let defaultProviders: [ProviderSpec] = [
         .init(id: "claude", allAccounts: true),
@@ -69,6 +114,7 @@ public struct PetConfig: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case threshold, refreshSeconds, fetchTimeoutSeconds, maxReadingAgeSeconds, labels, providers, alertSound
         case claudeConfigDirs, costRefreshSeconds, costDays, costTimeoutSeconds
+        case pomodoro, calendar, idle
     }
 
     public init(from decoder: Decoder) throws {
@@ -85,6 +131,9 @@ public struct PetConfig: Codable, Sendable, Equatable {
         costRefreshSeconds = max(300, try c.decodeIfPresent(Double.self, forKey: .costRefreshSeconds) ?? 900)
         costDays = min(31, max(1, try c.decodeIfPresent(Int.self, forKey: .costDays) ?? 7))
         costTimeoutSeconds = min(300, max(10, try c.decodeIfPresent(Double.self, forKey: .costTimeoutSeconds) ?? 120))
+        pomodoro = try c.decodeIfPresent(PomodoroConfig.self, forKey: .pomodoro) ?? PomodoroConfig()
+        calendar = try c.decodeIfPresent(CalendarConfig.self, forKey: .calendar) ?? CalendarConfig()
+        idle = try c.decodeIfPresent(IdleConfig.self, forKey: .idle) ?? IdleConfig()
         // Duplicate provider ids: first one wins.
         var seen = Set<String>()
         providers = (try c.decodeIfPresent([ProviderSpec].self, forKey: .providers) ?? d.providers)
@@ -138,6 +187,8 @@ public struct PetPaths: Sendable {
     public var stateURL: URL { root.appendingPathComponent("state.json") }
     public var logURL: URL { root.appendingPathComponent("logs/agentpet.log") }
     public var costURL: URL { root.appendingPathComponent("cost.json") }
+    public var pomodoroURL: URL { root.appendingPathComponent("pomodoro.json") }
+    public var calendarURL: URL { root.appendingPathComponent("calendar.json") }
 
     public func ensureDirectory() throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,

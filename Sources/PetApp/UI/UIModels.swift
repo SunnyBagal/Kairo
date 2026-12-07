@@ -222,6 +222,7 @@ enum PetSourceLabel {
         if s.hasPrefix("railway") { return "Railway" }
         if s.hasPrefix("cursor") { return "Cursor" }
         if s.hasPrefix("grok") { return "Grok" }
+        if s.hasPrefix("calendar") { return "Calendar" }
         if s == "cli" { return "CLI" }
         return source
     }
@@ -309,5 +310,77 @@ struct PetCostSeries: Decodable, Sendable, Equatable, Identifiable {
         fetchedAt = try? c.decodeIfPresent(Date.self, forKey: .fetchedAt)
         errorMessage = try? c.decodeIfPresent(String.self, forKey: .errorMessage)
         sources = (try? c.decodeIfPresent([String].self, forKey: .sources)) ?? []
+    }
+}
+
+// MARK: - Phase 3: pomodoro and next calendar event (shapes proposed in HANDOFF, decoded leniently)
+
+/// A running pomodoro. nil = stopped.
+struct PetPomodoroUIState: Decodable, Sendable, Equatable {
+    enum Phase: String, Sendable { case work, rest }
+    var phase: Phase
+    var endsAt: Date
+
+    init(phase: Phase, endsAt: Date) { self.phase = phase; self.endsAt = endsAt }
+
+    private enum CodingKeys: String, CodingKey { case phase, endsAt, endAt, ends }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let raw = ((try? c.decodeIfPresent(String.self, forKey: .phase)) ?? nil)?.lowercased() ?? "work"
+        phase = (raw == "break" || raw == "rest" || raw == "shortbreak" || raw == "longbreak") ? .rest : .work
+        if let d = try? c.decodeIfPresent(Date.self, forKey: .endsAt) { endsAt = d }
+        else if let d = try? c.decodeIfPresent(Date.self, forKey: .endAt) { endsAt = d }
+        else { endsAt = try c.decode(Date.self, forKey: .ends) }
+    }
+
+    func remaining(at now: Date) -> TimeInterval { max(0, endsAt.timeIntervalSince(now)) }
+
+    /// "24:59"; minutes keep counting past 59 ("75:00") for long sessions.
+    static func mmss(_ seconds: TimeInterval) -> String {
+        let s = Int(seconds.rounded(.up))
+        return String(format: "%02d:%02d", s / 60, s % 60)
+    }
+}
+
+/// The next calendar event within 12 h. nil = calendar off, no permission, or nothing coming.
+struct PetCalendarUIEvent: Decodable, Sendable, Equatable {
+    var title: String
+    var startsAt: Date
+    var endsAt: Date?
+
+    init(title: String, startsAt: Date, endsAt: Date? = nil) {
+        self.title = title; self.startsAt = startsAt; self.endsAt = endsAt
+    }
+
+    private enum CodingKeys: String, CodingKey { case title, startsAt, start, startDate, endsAt, end, endDate }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        title = (try? c.decodeIfPresent(String.self, forKey: .title)) ?? nil ?? "Event"
+        if let d = try? c.decodeIfPresent(Date.self, forKey: .startsAt) { startsAt = d }
+        else if let d = try? c.decodeIfPresent(Date.self, forKey: .startDate) { startsAt = d }
+        else { startsAt = try c.decode(Date.self, forKey: .start) }
+        endsAt = ((try? c.decodeIfPresent(Date.self, forKey: .endsAt)) ?? nil)
+            ?? ((try? c.decodeIfPresent(Date.self, forKey: .endDate)) ?? nil)
+            ?? ((try? c.decodeIfPresent(Date.self, forKey: .end)) ?? nil)
+    }
+
+    static let horizon: TimeInterval = 12 * 3600
+    /// Without an end time, an event counts as "now" for 5 minutes after it starts.
+    static let noEndGrace: TimeInterval = 5 * 60
+
+    /// The panel line, or nil when it must be hidden (more than 12 h away, or already over).
+    func line(at now: Date) -> (title: String, when: String)? {
+        let until = startsAt.timeIntervalSince(now)
+        if until > Self.horizon { return nil }
+        if until <= 0 {
+            let end = endsAt ?? startsAt.addingTimeInterval(Self.noEndGrace)
+            return end > now ? (title, "now") : nil
+        }
+        let m = Int((until / 60).rounded(.up))
+        if m < 60 { return (title, "in \(m) min") }
+        let h = m / 60, r = m % 60
+        return (title, r == 0 ? "in \(h) h" : "in \(h) h \(r) min")
     }
 }

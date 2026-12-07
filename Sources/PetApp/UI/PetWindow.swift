@@ -53,6 +53,20 @@ final class PetWindow: NSPanel {
         hoverTimer = t
     }
 
+    /// Phase 3: paused while the pet sleeps (any mouse movement wakes it and resumes tracking), so no
+    /// timer fires while asleep except the 15 s idle poll.
+    func setHoverTracking(_ on: Bool) {
+        if on {
+            startHoverTracking()
+        } else {
+            hoverTimer?.invalidate()
+            hoverTimer = nil
+            ignoresMouseEvents = true
+        }
+    }
+
+    var isHoverTracking: Bool { hoverTimer != nil }
+
     func updateClickThrough() {
         if spriteView.isDragging { ignoresMouseEvents = false; return }
         let p = NSEvent.mouseLocation

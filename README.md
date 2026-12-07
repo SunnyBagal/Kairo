@@ -58,6 +58,31 @@ The panel shows every quota window per account: the 5-hour session, weekly, and 
 - Prices are CodexBar's list-price estimates from models.dev. They are cached, so cost history works offline; CodexBar may refresh them over the network. A day using a model with no known price shows tokens only, never $0.
 - Antigravity has cost history. Grok has none ("no history").
 
+## Pomodoro
+
+```
+pet pomodoro start            # 25 min work, 5 min break (config.json "pomodoro": {"work": 25, "break": 5})
+pet pomodoro start 50 10      # or work=50 break=10
+pet pomodoro status
+pet pomodoro stop
+```
+At the end of each phase the pet shows a bubble and plays the alert sound (Glass); it never roars for a pomodoro. The timer survives a restart of the app.
+
+## Calendar reminders
+
+The pet reminds you 15 and 5 minutes before each event that isn't all-day, in the next 12 hours (`"calendar": {"enabled": true, "reminderMinutes": [15, 5]}`). Access is read-only.
+
+macOS only lets an app with an Info.plist ask for calendar access. `.build/release/PetApp` has no Info.plist, so it reports `noUsageString` (`pet calendar`) and never asks. To use the calendar:
+
+1. Quit the running pet: `pkill -f .build/release/PetApp`.
+2. Build the app bundle: `scripts/make-app`. It creates `dist/AgentPet.app`, ad-hoc signed, with nothing installed elsewhere.
+3. `open dist/AgentPet.app`. Click **Allow** on the calendar prompt, plus any other prompt AgentPet shows (see the note below).
+4. `pet calendar` should say `access fullAccess` and list your next events.
+
+Notes:
+- **Ad-hoc signing:** an ad-hoc signed bundle gets a new identity every time it is rebuilt. macOS may ask again (or show AgentPet twice in System Settings > Privacy & Security > Calendars) after each `scripts/make-app`.
+- **Sprite sheet:** if `sprite-atlas.json` in Application Support points at an image in `~/Downloads` (or Desktop or Documents), the bundled app also needs Files and Folders access to that folder. Until you allow it, the app waits on that prompt at launch, before anything else runs.
+
 ## Rules
 - Usage data comes only from the `codexbar` CLI. CodexBar runs inside a sandbox that denies writes to agent and CodexBar config directories, with Keychain access off. The app is read-only on every account.
 - Nothing is installed to /Applications. No launchd agents are registered, and ~/.claude/settings.json is not edited. Install snippets live in docs and you apply them yourself.

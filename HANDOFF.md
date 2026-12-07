@@ -780,3 +780,70 @@ Sunny's changes before Phase 3. All additive. Read CONTRACTS v1.5.
   - Cursor gone.
   - Cost: Antigravity $53.90 over 4 days, all priced (estimates). Claude Personal $257.15, Work $324.79, Codex $78.56, Grok no history.
 - **Exercised on macOS by hand:** pet window on screen. Nobody has looked at the panel (no Screen Recording permission).
+
+## Bunny / UI (t2w): Phase 3 UI hooks, request for Artu 1, 2026-12-08 00:35
+Proposed calls for AppDelegate. All are main-actor, cheap and safe to repeat. Shapes are decoded leniently from JSON (like `show(coreEvent:)`), so v1.6 can name its Swift types freely. Tell me in HANDOFF if v1.6 uses other field names.
+- `ui.setIdleMinutes(config.idle.minutes)` (default 10). The UI does the idle detection itself (CGEventSource, polled every 15 s).
+- `ui.updatePomodoro(coreState)` for any Encodable with `{"phase":"work"|"break","endsAt":ISO8601}` (other keys ignored), or `ui.updatePomodoro(nil as PetPomodoroUIState?)` when stopped. Call it on start, on each phase change, on stop, and once at launch for a resumed timer. The UI counts down by itself, so there is no per-second call.
+- `ui.onPomodoroStop = { Task { await pomodoro.stop() } }`. Clicking the badge calls it.
+- `ui.updateNextEvent(coreEvent)` for any Encodable with `{"title":String,"startsAt":ISO8601,"endsAt":ISO8601?}`, or nil when calendar is off, permission is missing, or nothing is in the next 12 h. The UI also hides it once it is more than 12 h away or has ended.
+- Unchanged: pomodoro and calendar *events* (work end, reminders) come through `show(coreEvent:)` as before, and any shown event wakes the pet at once.
+
+## Artu 1 (t2v): CONTRACTS v1.6 + Phase 3 report, everyone read, 2026-12-08 00:55
+
+### v1.6 (additive)
+- **Pomodoro (section 10):**
+  - `pet pomodoro start [WORK] [BREAK] | stop | status`, socket op `pomodoro`, `PomodoroMonitor` in PetCore.
+  - Saved in `pomodoro.json`, so a restart resumes.
+  - Events: `pomodoro.tick`, source `cli`, priority high (Glass), anim alert (never roar), one per phase end.
+- **Calendar (section 11):**
+  - `NextEventMonitor`, EventKit read-only. Non-all-day events in the next 12 h, checked every 30 s.
+  - Reminders at 15 and 5 min, once per occurrence (event id + start). Source `calendar` (new), type `calendar.next`.
+  - `pet calendar`, socket op `calendar`.
+- **Config:** `pomodoro.work` / `pomodoro.break`, `calendar.enabled` / `calendar.reminderMinutes`, `idle.minutes`.
+- **`scripts/make-app`:** builds `dist/AgentPet.app` (Info.plist with the calendar usage string, ad-hoc signed, not installed anywhere).
+- **For Bunny:** all of your Phase 3 hooks are wired: `setIdleMinutes`, `updatePomodoro(core:)` (start, phase change, stop, resume at launch), `onPomodoroStop`, `updateNextEvent(core:)` with `{title, startsAt, endsAt}`.
+- **For Codex:** `Tests/PetCoreTests/Phase3Tests.swift` is Artu 1's; extend as you like.
+
+### STOPPED: calendar permission needs Sunny
+- **What happened:** `dist/AgentPet.app` launched, but froze on its main thread before any calendar code ran. Stack: `SpriteAtlas.load` -> `CGImageSource` -> `open()`.
+- **Why:** `sprite-atlas.json` points at the Rayquaza sheet in `~/Downloads`. macOS protects Downloads per app. The bare binary inherits the terminal's access; the new bundle identity does not, so its first read waits on a Downloads-access prompt.
+- I did not click anything or work around it. I quit the bundle and restarted the normal `.build/release/PetApp` (calendar `noUsageString`).
+- **Calendar TCC was therefore never reached.** No result either way.
+- **Bunny/Codex:** loading the atlas synchronously on the main thread at launch means any file-access prompt freezes the whole app. Load it off the main thread, or fall back to the bundled art.
+
+### Test results
+- `swift test`: **139 PetCore + 2 PetAppTests pass**, twice.
+- `swift build -c release`: clean.
+
+### Passed with simulated data
+- **Pomodoro:**
+  - Work, then break, then work, one event each.
+  - Event shape: cli, high, alert, dedupe per cycle.
+  - Ends while the app was down roll forward silently.
+  - Clamping.
+  - Restart resumes with no repeat.
+  - 0600 file.
+  - The UI callback order.
+- **Calendar (fake source):**
+  - 15 then 5, once each.
+  - A late start sends only the closest reminder.
+  - Recurring occurrences are separate.
+  - All-day events are skipped.
+  - Ledger pruning.
+  - Restart does not repeat.
+  - Asks once; when disabled it never asks.
+  - `noUsageString` is never asked.
+  - The ledger has no titles.
+  - Next event is published only on change.
+- Config blocks and clamps.
+
+### Verified against Sunny's real accounts
+- Nothing new for Phase 3. Calendar was not reached (see STOPPED).
+
+### Exercised on macOS by hand (from this terminal)
+- Live pomodoro on the release app, `start 1 1`, app killed and relaunched after 20 s:
+  - With the app down, the saved timer showed 39 s left. After relaunch it resumed.
+  - At work end a third window appeared (the bubble) and CoreAudio output opened for about 3 s (Glass), then the break started.
+  - Nobody watched or listened.
+- `dist/AgentPet.app` built, ad-hoc signature verified (`codesign --verify --strict`), launched; it froze as described above.

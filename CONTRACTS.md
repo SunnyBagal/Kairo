@@ -1,4 +1,4 @@
-# AgentPet contracts (v1.5)
+# AgentPet contracts (v1.6)
 
 Owner: **Artu 1 (t2v)**. Only Artu 1 edits this file. Need a change? Ask under "Artu 1" in HANDOFF.md.
 Every lane reads this before coding. Code must match these shapes exactly. JSON keys are camelCase.
@@ -45,7 +45,7 @@ Everything the pet reacts to is a PetEvent: producer notifications and internal 
 |---|---|---|---|
 | `id` | string | yes | UUID string. `pet notify` generates one if the caller gives none. |
 | `type` | string | yes | Dotted, lowercase. Known: `usage.alert`, `agent.done`, `agent.waiting`, `ci.result`, `review.requested`, `deploy.result`, `calendar.next`, `pomodoro.tick`, `notify` (generic). Unknown types are shown as `notify`. |
-| `source` | enum | yes | v1.3: `claude` \| `codex` \| `github` \| `railway` \| `usage` \| `cli`. `usage` is reserved for the app's own usage alerts; `cli` is the default for manual `pet notify`. The server still accepts any `[a-z0-9-]{1,32}` so older clients keep working, and shows unknown sources as `cli`. |
+| `source` | enum | yes | v1.3: `claude` \| `codex` \| `github` \| `railway` \| `usage` \| `cli`; v1.6 adds `calendar` (reminders). `usage` is reserved for the app's own usage alerts; `cli` is the default for manual `pet notify`. The server still accepts any `[a-z0-9-]{1,32}` so older clients keep working, and shows unknown sources as `cli`. |
 | `title` | string | yes | 1 to 120 chars. Longer is truncated by the server. |
 | `body` | string | yes | 0 to 1000 chars (may be `""`). Longer is truncated. |
 | `anim` | enum | yes | `idle` \| `alert` \| `roar` \| `celebrate` \| `sleep` \| `wake` |
@@ -175,6 +175,8 @@ Requests:
 {"v":1,"op":"status"}
 {"v":1,"op":"usage"}
 {"v":1,"op":"cost"}
+{"v":1,"op":"pomodoro","pomodoro":{"action":"start|stop|status","workMinutes":25,"breakMinutes":5}}
+{"v":1,"op":"calendar"}
 {"v":1,"op":"ping"}
 ```
 
@@ -184,6 +186,8 @@ Ack (always a single line):
 {"v":1,"ok":true,"op":"status","status":{"version":"0.1.0","pid":123,"uptimeSeconds":42,"lastRefresh":"2026-12-07T15:32:20Z","accounts":4,"threshold":90}}
 {"v":1,"ok":true,"op":"usage","readings":[ UsageReading, ... ]}
 {"v":1,"ok":true,"op":"cost","cost":[ CostSeries, ... ],"costRefreshedAt":"2026-12-07T17:19:35Z"}
+{"v":1,"ok":true,"op":"pomodoro","pomodoro":{"running":true,"phase":"work","endsAt":"...","remainingSeconds":1499,"workMinutes":25,"breakMinutes":5,"completedWork":0}}
+{"v":1,"ok":true,"op":"calendar","calendar":{"enabled":true,"authorization":"fullAccess","reminderMinutes":[15,5],"upcoming":[ CalendarEvent ],"lastCheck":"..."}}
 {"v":1,"ok":true,"op":"ping"}
 {"v":1,"ok":false,"error":"bad request: missing title"}
 ```
@@ -197,6 +201,10 @@ pet notify --title TEXT [--body TEXT] [--source NAME] [--type TYPE] [--anim ANIM
 pet status [--json]
 pet usage --json
 pet cost [--json]
+pet pomodoro start [WORK] [BREAK]     (v1.6; minutes, also work=50 break=10; defaults from config)
+pet pomodoro stop
+pet pomodoro status [--json]
+pet calendar [--json]
 pet --help
 ```
 Defaults: `--source cli`, `--type notify`, `--anim alert`, `--priority normal`, `--body ""`.
@@ -242,6 +250,8 @@ AppSupport/
   config.json     user config; PetApp writes a default only if missing, never overwrites
   state.json      PetApp state, atomic write (temp file in same dir + rename)
   cost.json       v1.4 cost history (section 3b), atomic, 0600
+  pomodoro.json   v1.6 running timer (section 10); absent = stopped. 0600, atomic
+  calendar.json   v1.6 reminder ledger (section 11): occurrence keys + minutes -> fired time. No titles. 0600, atomic
   logs/agentpet.log   one line per accepted socket event: time, id, source, type, anim, priority, duplicate.
                       No title or body. 0600, rotated at 1 MB to agentpet.log.1
 ```
@@ -257,6 +267,9 @@ config.json (every key optional):
   "costDays": 7,
   "costTimeoutSeconds": 120,
   "claudeConfigDirs": ["~/.claude", "~/.claude-b"],
+  "pomodoro": {"work": 25, "break": 5},
+  "calendar": {"enabled": true, "reminderMinutes": [15, 5]},
+  "idle": {"minutes": 10},
   "labels": { "personal@example.com": "Personal", "work@example.com": "Work" },
   "providers": [
     {"id": "claude", "allAccounts": true},
@@ -280,6 +293,7 @@ state.json:
 }
 ```
 `costRefreshSeconds` (min 300), `costDays` (1 to 31), `costTimeoutSeconds` (10 to 300), `claudeConfigDirs` (v1.4, optional; omit for auto-discovery): see section 3b.
+v1.6: `pomodoro.work` 1 to 180 and `pomodoro.break` 1 to 60 (minutes, clamped); `calendar.enabled` (default true); `calendar.reminderMinutes` 1 to 240, unique, at most 5, sorted descending (default [15, 5]); `idle.minutes` 1 to 240 (default 10; passed to the UI, which detects idle itself).
 `alertSound` (v1.3, optional): macOS system sound name played for `priority: high` events, or `"none"`. Read at app start.
 A corrupt state.json is renamed to `state.json.corrupt` and the app starts empty. Nothing is ever written to `~/.claude`, `~/.codex`, `~/.gemini`, `~/.codexbar` or the Keychain.
 
@@ -301,6 +315,16 @@ Sources/PetApp/Resources/
 `PetServer (socket) -> EventBus -> PetController -> pet window (anim + bubble) / panel`
 `UsageMonitor (timer) -> readings -> panel; alert batch -> one PetEvent usage.alert -> EventBus`
 The app is the only writer of `state.json` and the only listener on `pet.sock`.
+
+## 10. Pomodoro (v1.6)
+
+`PomodoroMonitor` in PetCore owns the timer; the app runs it, `pet pomodoro` drives it over the socket (op `pomodoro`). Start: work phase of `work` minutes (CLI value, else `config.pomodoro.work`), then a `break`, alternating until `stop`. State is saved in `pomodoro.json` on every change, so a restart resumes it. With the app down, `pet pomodoro status` reads the file; `start`/`stop` print "not running" and change nothing.
+Events, one per phase end: `{"type":"pomodoro.tick","source":"cli","title":"Pomodoro: break time" | "Pomodoro: back to work","anim":"alert","priority":"high","dedupeKey":"pomodoro:<session start ms>:<completed work>:work-end|break-end","ttlSeconds":3600}`. Priority high = the UI's alert sound (Glass), anim alert = never roar. A phase that ended more than 120 s ago (app was down) is rolled forward silently. The UI gets `{running, phase, endsAt, ...}` on start, each phase change, stop, and once at launch.
+
+## 11. Calendar: next event and reminders (v1.6)
+
+`NextEventMonitor` in PetCore, EventKit, **read-only** (authorization, `predicateForEvents`, `events(matching:)`; never saves or removes). Every 30 s, if `calendar.enabled`: non-all-day events starting in the next 12 h, all calendars. Reminders at each `calendar.reminderMinutes` before start, **once per occurrence** (dedupe key = event id + start time): `{"type":"calendar.next","source":"calendar","title":"In 15 min: <event title>","body":"HH:mm to HH:mm","anim":"alert","priority":"normal" (15) | "high" (<= 5 min),"dedupeKey":"calendar:<event id>:<start epoch s>:<minutes>","ttlSeconds":3600}`. Only the closest due reminder fires; a reminder whose time passed while the app was down is not sent late. The ledger (`calendar.json`) holds ids, start times and minutes only, pruned 2 days after start. Event titles never go to logs or files; they are shown by the pet and returned on the local socket (op `calendar`). The UI gets the next event `{title, startsAt, endsAt}` or null.
+**Permission.** EventKit needs `NSCalendarsFullAccessUsageDescription` in the app's Info.plist; the bare `.build/release/PetApp` has none, so it reports `authorization "noUsageString"` and never asks (asking without it would crash). `scripts/make-app` builds `dist/AgentPet.app` (bundle id `local.agentpet.app`, ad-hoc signed, LSUIElement, usage string) for that. `authorization`: `notDetermined | denied | restricted | writeOnly | fullAccess | noUsageString`; only `fullAccess` reads events. The app asks once per launch when not determined.
 
 ## 9. Secrets
 No tokens, cookies, or real emails in logs, fixtures, tests, or commits. Fixtures use `personal@example.com` and `work@example.com`.
