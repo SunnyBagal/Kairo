@@ -272,7 +272,7 @@ public enum UsageEngine {
     /// CONTRACTS.md section 2: one usage.alert event per refresh.
     public static func alertEvent(_ crossings: [Crossing], now: Date) -> PetEvent? {
         guard !crossings.isEmpty else { return nil }
-        return PetEvent(type: "usage.alert", source: "agentpet", title: "Usage limit",
+        return PetEvent(type: "usage.alert", source: "usage", title: "Usage limit",
                         body: crossings.map(\.message).joined(separator: "\n"),
                         anim: .roar, priority: .high,
                         dedupeKey: crossings.map { dedupePart($0, now: now) }.sorted().joined(separator: ","), ttlSeconds: 3600)

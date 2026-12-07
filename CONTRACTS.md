@@ -1,4 +1,4 @@
-# AgentPet contracts (v1.2)
+# AgentPet contracts (v1.3)
 
 Owner: **Artu 1 (t2v)**. Only Artu 1 edits this file. Need a change? Ask under "Artu 1" in HANDOFF.md.
 Every lane reads this before coding. Code must match these shapes exactly. JSON keys are camelCase.
@@ -45,7 +45,7 @@ Everything the pet reacts to is a PetEvent: producer notifications and internal 
 |---|---|---|---|
 | `id` | string | yes | UUID string. `pet notify` generates one if the caller gives none. |
 | `type` | string | yes | Dotted, lowercase. Known: `usage.alert`, `agent.done`, `agent.waiting`, `ci.result`, `review.requested`, `deploy.result`, `calendar.next`, `pomodoro.tick`, `notify` (generic). Unknown types are shown as `notify`. |
-| `source` | string | yes | Short producer name, `[a-z0-9-]{1,32}`: `agentpet`, `claude-code`, `codex`, `github`, `railway`... |
+| `source` | enum | yes | v1.3: `claude` \| `codex` \| `github` \| `railway` \| `usage` \| `cli`. `usage` is reserved for the app's own usage alerts; `cli` is the default for manual `pet notify`. The server still accepts any `[a-z0-9-]{1,32}` so older clients keep working, and shows unknown sources as `cli`. |
 | `title` | string | yes | 1 to 120 chars. Longer is truncated by the server. |
 | `body` | string | yes | 0 to 1000 chars (may be `""`). Longer is truncated. |
 | `anim` | enum | yes | `idle` \| `alert` \| `roar` \| `celebrate` \| `sleep` \| `wake` |
@@ -53,9 +53,9 @@ Everything the pet reacts to is a PetEvent: producer notifications and internal 
 | `dedupeKey` | string | no | If an event with the same `dedupeKey` was accepted within its TTL, the new one is acked with `"duplicate": true` and not shown. |
 | `ttlSeconds` | int | no | Default 300. How long the bubble may be queued/shown and how long `dedupeKey` is remembered. 1 to 86400. |
 
-Usage alerts are PetEvents with `type: "usage.alert"`, `source: "agentpet"`, `anim: "roar"`, `priority: "high"`,
+Usage alerts are PetEvents with `type: "usage.alert"`, `source: "usage"`, `anim: "roar"`, `priority: "high"`,
 `title: "Usage limit"`, `body` = the crossing messages joined by `\n`, one per line, and
-`dedupeKey` = the alert keys of the batch, sorted and joined by `,`. One refresh's crossings = ONE event = one roar.
+`dedupeKey` = the alert keys of the batch, sorted and joined by `,` (edge-triggered `|none` keys get `@<fire time>` appended, so a re-armed alert is a new event). One refresh's crossings = ONE event = one roar.
 
 ## 3. UsageReading
 
@@ -93,6 +93,9 @@ One reading = one account x one rate window.
 - Billing rows: a provider that returns `providerCost` but no percent windows (Grok can do this) yields one reading with `windowKind: "billing"`, `usedPercent: null`, and `detail`. It is shown in the panel and NEVER alerts.
 - A reading alerts iff `freshness == fresh` AND `usedPercent >= threshold` AND `resetsAt` is null or in the future AND its key has never fired.
 - Fires on the first such reading, including jumps (89 -> 94). Same key again: silent. New resetsAt: new key, eligible again.
+- Windows with NO resetsAt are edge-triggered (v1.3): key `...|none` fires when a fresh reading is >= threshold and the key is armed, then disarms (key stored in `firedAlerts`). It re-arms only on a fresh reading < threshold - 10 (key removed). Stale readings never change the arm state. Persisted, so a restart never repeats. Example: 89 -> 94 alerts, 94 -> 96 silent, 96 -> 70 -> 91 alerts again.
+- Stale rows whose cause is age or an auth-looking error show `errorMessage` starting with `stale, open CodexBar` (inside the read-only sandbox, CodexBar cannot refresh an expired token; the CodexBar app can).
+- Identity aliases: an entry carrying both email and org id teaches `provider|org:<id>` -> email (persisted as `aliases` in state.json); later org-only entries use the email identity.
 - Same account from several CodexBar invocations (e.g. plain + `--all-accounts`) is merged first: one account, one alert.
 - Message per crossing: `"<label> has used <floor(usedPercent)>% of its <window> limit"`, window = `5-hour`, `weekly`, `<n>-day`, `<n>-hour`, `<n>-minute`.
   Example: `Claude Work has used 94% of its 5-hour limit`.
@@ -144,11 +147,35 @@ pet usage --json
 pet --help
 ```
 Defaults: `--source cli`, `--type notify`, `--anim alert`, `--priority normal`, `--body ""`.
+`--source` must be one of `claude|codex|github|railway|usage|cli` (v1.3); anything else prints a warning on stderr and is sent as `cli`. `--dedupe-key KEY` and `--ttl SECONDS` set `dedupeKey` / `ttlSeconds`.
 - Connect timeout 500 ms; the whole exchange is capped at 1 s. **Exit code is always 0**, for bad flags too (message on stderr).
 - App not running (no socket, refused, timeout): `notify` spawns `/usr/bin/osascript -e 'display notification "<body>" with title "AgentPet: <title>"'` detached and exits without waiting. Strings escaped for AppleScript.
 - `status`: prints `AgentPet: running ...` or `AgentPet: not running`. `--json` prints the status object or `{"running":false}`.
 - `usage --json`: prints `{"running":true,"readings":[...]}`; if the app is down, reads `state.json` and prints `{"running":false,"readings":[...]}` with every reading's freshness set to `stale`. Never runs codexbar itself.
 - Test hook: if env `AGENTPET_FALLBACK_LOG` is set, the osascript fallback appends the script line to that file instead of running it.
+
+## 5b. Producers (Phase 2, v1.3)
+
+Every producer is a small script in `producers/` that calls `pet notify` and nothing else that writes. It must
+exit 0 fast, never block its caller (Claude Code hooks, Codex notify, cron/launchd you install), and never print
+secrets. Tokens come from existing CLIs (`gh`, `railway`) at run time, never from files in this repo.
+
+| Producer | Trigger | source | type | anim | priority | dedupeKey | ttl |
+|---|---|---|---|---|---|---|---|
+| `producers/claude-code-hook` | Claude Code `Stop` hook | `claude` | `agent.done` | `celebrate` | `normal` | `claude:<session_id>:stop` | 600 |
+| same script | Claude Code `Notification` hook (needs input / permission) | `claude` | `agent.waiting` | `alert` | `high` | `claude:<session_id>:waiting:<minute>` | 900 |
+| `producers/codex-notify` | Codex `notify` program, event `agent-turn-complete` | `codex` | `agent.done` | `celebrate` | `normal` | `codex:<turn-id>` | 600 |
+| `producers/github-watch` | polled with `gh` (you schedule it) | `github` | `ci.result` | `celebrate` on success, `alert` on failure | `normal`, `high` on failure | `github:<owner/repo>#<pr>:<head sha>:checks` | 86400 |
+| same script | review requested from you | `github` | `review.requested` | `alert` | `normal` | `github:<owner/repo>#<pr>:review` | 86400 |
+| `producers/railway-watch` | polled with `railway` CLI (you schedule it) | `railway` | `deploy.result` | `celebrate` on success, `alert` on failure | `normal`, `high` on failure | `railway:<service>:<deployment id>` | 86400 |
+| (inside PetApp) | usage refresh | `usage` | `usage.alert` | `roar` | `high` | see section 2 | 3600 |
+
+- Titles name the project, bodies say what happened in one line: `agent-pet: PR #12 checks passed`.
+- Pollers keep their own "already seen" state only under `<AppSupport>/producers/` (JSON, atomic, 0600). The
+  `dedupeKey` is the second line of defense.
+- Install snippets (Claude Code hooks JSON, Codex `notify` line, a launchd plist or cron line) go in
+  `producers/README.md`. Sunny applies them; no agent edits `~/.claude/settings.json`, `~/.codex/config.toml`, or launchd.
+- Test hook: `PET_BIN` env overrides the `pet` path producers call (default: `pet` on PATH, else the repo's `.build/release/pet`).
 
 ## 6. Files in Application Support
 

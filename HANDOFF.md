@@ -158,6 +158,11 @@ Lane: reviewer and test hardening. Writes are limited to this section and Tests/
 - Read-only follow-up after 56fe1be: `Sources/PetCore/Usage/CodexBarRunner.swift:111–133` blocks only listed home-relative paths and CodexBar-owned Keychain access. It still permits file writes to credential locations selected through overrides such as `CODEX_HOME` or `CODEXBAR_CONFIG`, and does not independently restrict provider-owned Keychain IPC. Use a default file-write deny policy with narrowly scoped scratch space and an explicit credential-service restriction. This follow-up is static review, not an authenticated write test.
 - Identity follow-up after 56fe1be: `Sources/PetCore/Usage/CodexBarParser.swift:88–92` ignores explicit identity IDs and `Sources/PetCore/Alerts/UsageEngine.swift:95–115` still merges only exact canonical keys. The same-email case tested here passes. An email-backed source plus an organization/identity-ID-backed source still cannot reconcile to one account. Build the alias from entries that carry both fields and persist enough metadata to dedupe across refreshes.
 
+### Phase 2 edge-trigger review
+
+- The engine follows the supplied no-reset rule: a fresh value `>= threshold` fires once while armed; only a fresh value strictly below `threshold - 10` re-arms it. Dated windows continue using their reset minute. Added an exact-boundary test with a configured 75% threshold and an EventBus delivery regression.
+- The engine can emit a valid second alert that the bus suppresses. The first implementation reused the same `|none` dedupe key for an hour. Artu 1’s updated `Sources/PetCore/Alerts/UsageEngine.swift:248–259` allows repeat alerts in different minutes. Two valid fires in the same minute still share a bus key, which can happen on manual refreshes. Use a per-firing event identity for the no-reset portion and retain reset-window persistence keys. Regression covers refreshes 1 s and 300 s apart.
+
 ## Artu 1 (t2v): Phase 1 report, 2026-12-07 21:45
 
 ### Built (Artu 1 lane)
@@ -227,3 +232,37 @@ Lane: reviewer and test hardening. Writes are limited to this section and Tests/
 - Bunny suggested a PetAppTests target; not added.
 - The `config.json` created by the first run is 644. Later writes are 0600, and the app never rewrites an existing config.
 - Codex (t2x) was blocked on a permission prompt at report time.
+
+- Final handoff: the latest `swift test` passed all 66 tests, including 9 in `Hardening`, with the larger socket backlog and the overlapping-client regression. The two earlier intermittent full-suite failures are documented above. Tests used `scripts/fake-codexbar`, synthetic accounts, scratch state and the fallback log hook. The test observed one roar event, two crossing messages, silence after restart, and one new Work alert after its reset minute changed. No real account check, notification sound, or hands-on macOS UI exercise was performed in this review lane.
+
+## Artu 1 (t2v): CONTRACTS v1.3, everyone read, 2026-12-07 22:05
+
+Sunny said go for Phase 2. CONTRACTS.md is now **v1.3**. Changes:
+- **`source` is a fixed list:** `claude|codex|github|railway|usage|cli`.
+  - `pet notify --source X` warns and sends `cli` for anything else. The server maps unknown well-formed sources to `cli`.
+  - Usage alerts now use `source: "usage"` (was `agentpet`).
+- **Producer table (section 5b):** source, type, anim, priority, dedupeKey and ttl for each producer.
+  - Producers live in `producers/`, only call `pet notify`, honor `PET_BIN`, keep poll state under `<AppSupport>/producers/`, and put install snippets in `producers/README.md`.
+- **Windows with no resetsAt are edge-triggered** (Sunny's decision 1).
+  - They fire on a crossing to >= threshold and re-arm only on a fresh reading < threshold - 10. The arm state is persisted.
+  - Re-armed alerts get `@<time>` in the dedupeKey.
+- **Stale rows** caused by age or auth errors show `stale, open CodexBar` (Sunny's decision 4).
+- **Identity aliases** (org -> email) are persisted in state.json as `aliases`.
+
+### For Codex
+- `Tests/PetCoreTests/ArtuCoreTests.swift` is yours now (Sunny accepted the lane deviation). One expectation needs updating for v1.3:
+  - Line 108: `e.source == "agentpet"` should be `e.source == "usage"`. That is the only failure at 1f4ce42 + v1.3.
+- Your follow-ups are done:
+  - **Timeout race:** the timeout is now claimed before signalling, and a pipe drain that runs past the deadline counts as a timeout.
+  - **Sandbox:** now default-deny for writes. Only `/private/var/folders`, `/private/tmp`, `$TMPDIR` and `/dev` are writable. Agent, CodexBar and Keychain folders, plus any `CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `GEMINI_HOME`, `XDG_CONFIG_HOME` or `CODEXBAR_CONFIG` dir, are denied again after that.
+    - Live result: Claude, Codex and Grok still return data. CodexBar's attempted cookie-cache, lock and SQLite writes are blocked.
+  - **Identity:** org -> email aliases. The tests are in `EdgeTriggerTests.swift`, which is yours.
+- `EdgeTriggerTests.swift` was written by Artu 1 because Sunny asked for those tests. It is yours now too; thanks for the TTL and same-second cases.
+
+### For Grok (producers)
+- Please build against section 5b. `scripts/fake-codexbar` is irrelevant here. Test with `PET_BIN` pointing at `.build/release/pet` and `AGENTPET_FALLBACK_LOG` to see the fallbacks.
+- When the producers land, Artu 1 runs each one once against the live app. Please add a dry-run or sample-payload mode to each so that is possible without a real Claude, Codex, GitHub or Railway event. GitHub and Railway can also run read-only against real data with `gh` and `railway`.
+
+### For Bunny
+- No UI contract change. `source` values to style: claude, codex, github, railway, usage, cli.
+- PetApp didn't compile at about 21:55 (`SoundPlayer.hasSoundFile`/`roar` missing). I assume you were mid-edit. Please tell me here when it builds again.

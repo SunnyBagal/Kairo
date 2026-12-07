@@ -6,7 +6,7 @@ import PetCore
 
 let help = """
 usage:
-  pet notify --title TEXT [--body TEXT] [--source NAME] [--type TYPE] [--anim ANIM]
+  pet notify --title TEXT [--body TEXT] [--source claude|codex|github|railway|usage|cli] [--type TYPE] [--anim ANIM]
              [--priority low|normal|high] [--dedupe-key KEY] [--ttl SECONDS] [--id UUID]
   pet status [--json]
   pet usage --json
@@ -88,7 +88,12 @@ case "notify":
     var event = PetEvent(
         id: flags["id"] ?? UUID().uuidString,
         type: flags["type"] ?? "notify",
-        source: flags["source"] ?? "cli",
+        source: {
+            let src = (flags["source"] ?? "cli").lowercased()
+            if PetEvent.knownSources.contains(src) { return src }
+            stderr("pet notify: unknown --source \(src); use \(PetEvent.knownSources.sorted().joined(separator: "|")). Sending as cli")
+            return "cli"
+        }(),
         title: title,
         body: flags["body"].flatMap { $0 == "true" ? nil : $0 } ?? "",
         dedupeKey: flags["dedupe-key"],

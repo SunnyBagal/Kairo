@@ -16,6 +16,8 @@ public struct PetEvent: Codable, Sendable, Hashable, Identifiable {
     public var ttlSeconds: Int?
 
     public static let defaultTTL = 300
+    /// CONTRACTS v1.3 source list. Unknown (but well-formed) sources are accepted and shown as `cli`.
+    public static let knownSources: Set<String> = ["claude", "codex", "github", "railway", "usage", "cli"]
     public static let knownTypes: Set<String> = [
         "usage.alert", "agent.done", "agent.waiting", "ci.result", "review.requested",
         "deploy.result", "calendar.next", "pomodoro.tick", "notify",
@@ -51,7 +53,7 @@ public struct PetEvent: Codable, Sendable, Hashable, Identifiable {
         guard src.range(of: "^[a-z0-9-]{1,32}$", options: .regularExpression) != nil else {
             return .failure(.init("bad source: use [a-z0-9-]{1,32}"))
         }
-        e.source = src
+        e.source = Self.knownSources.contains(src) ? src : "cli"
         if e.title.count > 120 { e.title = String(e.title.prefix(119)) + "…" }
         if e.body.count > 1000 { e.body = String(e.body.prefix(999)) + "…" }
         if let t = e.ttlSeconds { e.ttlSeconds = min(86400, max(1, t)) }
