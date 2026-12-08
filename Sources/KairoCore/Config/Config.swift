@@ -88,6 +88,8 @@ public struct PetConfig: Codable, Sendable, Equatable {
     public var providers: [ProviderSpec]
     /// macOS system sound name for high-priority events ("Glass", "Ping", ...) or "none". nil: UI default.
     public var alertSound: String?
+    /// v0.2.2: per-notification sounds and volume. See `SoundsConfig`.
+    public var sounds = SoundsConfig()
     /// v1.4: Claude Code config dirs to read cost history from. nil: ~/.claude plus every ~/.claude-* with projects/.
     public var claudeConfigDirs: [String]?
     /// v1.7: absolute path to the codexbar CLI. Optional; otherwise PATH, then the Homebrew locations.
@@ -131,7 +133,7 @@ public struct PetConfig: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case threshold, refreshSeconds, fetchTimeoutSeconds, maxReadingAgeSeconds, labels, providers, alertSound
         case claudeConfigDirs, costRefreshSeconds, costDays, costTimeoutSeconds, codexbarPath
-        case pomodoro, calendar, idle, history
+        case pomodoro, calendar, idle, history, sounds
     }
 
     public init(from decoder: Decoder) throws {
@@ -144,6 +146,7 @@ public struct PetConfig: Codable, Sendable, Equatable {
         maxReadingAgeSeconds = try c.decodeIfPresent(Double.self, forKey: .maxReadingAgeSeconds) ?? d.maxReadingAgeSeconds
         labels = try c.decodeIfPresent([String: String].self, forKey: .labels) ?? d.labels
         alertSound = try c.decodeIfPresent(String.self, forKey: .alertSound)
+        sounds = (try? c.decodeIfPresent(SoundsConfig.self, forKey: .sounds)) ?? SoundsConfig()
         claudeConfigDirs = try c.decodeIfPresent([String].self, forKey: .claudeConfigDirs)
         codexbarPath = try c.decodeIfPresent(String.self, forKey: .codexbarPath)
         history = try c.decodeIfPresent(HistoryConfig.self, forKey: .history) ?? HistoryConfig()
@@ -238,5 +241,51 @@ public enum KairoEnv {
             if let v = environment[key], !v.isEmpty { return v }
         }
         return nil
+    }
+}
+
+/// config.json "sounds" (v0.2.2). Every key optional:
+///
+///     "sounds": {
+///       "volume": 0.35,                       // 0...1 for every Kairo sound (default 1)
+///       "high": "~/Sounds/big.wav",           // by priority: high, normal, low
+///       "normal": "Pop",                      // a file path or a macOS system sound name, or "none"
+///       "click": "~/Sounds/click.wav",        // clicking the pet
+///       "usage.alert": "Glass"                // by event type (wins over priority)
+///     }
+///
+/// Without an entry, high-priority events play `alertSound` and the others stay silent (as before).
+public struct SoundsConfig: Codable, Sendable, Equatable {
+    public var volume: Double = 1
+    /// Key (event type, priority, or "click") to sound (file path, system sound name, or "none").
+    public var clips: [String: String] = [:]
+
+    public init(volume: Double = 1, clips: [String: String] = [:]) {
+        self.volume = min(1, max(0, volume))
+        self.clips = clips
+    }
+
+    private struct Key: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Key.self)
+        for key in c.allKeys {
+            if key.stringValue == "volume" {
+                volume = min(1, max(0, (try? c.decode(Double.self, forKey: key)) ?? 1))
+            } else if let value = try? c.decode(String.self, forKey: key) {
+                clips[key.stringValue] = value
+            }
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: Key.self)
+        try c.encode(volume, forKey: Key(stringValue: "volume"))
+        for (k, v) in clips { try c.encode(v, forKey: Key(stringValue: k)) }
     }
 }

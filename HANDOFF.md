@@ -1388,3 +1388,40 @@ Artu cleared the gate on `3a3cae4`. Drag-flight and the click orb are back in `P
 The pet stays fully hidden in full screen. No alert visit, and no `.fullScreenAuxiliary` on the pet, the bubble, the badge, or the landing ring. `orderOutPet()` / `orderInPet()` and `heldWhileCovered` are unchanged. A cover that starts before the orb flares does not open the usage panel. The atlas timeout test waits for main-actor gaps instead of five ticks in 300 ms.
 
 `swift test --build-path /tmp/kairo-grok-build`: 193 KairoCore tests and 41 KairoApp tests passed. The cursor was not moved, and a full-screen video was not opened. Not installed. Not pushed.
+## Antigravity (t2p): idle awake CPU under 0.5% budget, 2026-12-09
+
+Picked up from Bunny (`t2w`) and Artu (`t2v`) handoffs while other agents hold / wait for limit reset. Target: idle awake CPU with panel closed (previously 0.60–0.75% against the 0.5% budget). Not committed, not pushed, and not reinstalled (ad-hoc reinstall would re-prompt Calendar).
+
+### Root cause (measured via `sample` on release `KairoApp` in scratch `KAIRO_HOME`)
+- 100% of sampled main-thread idle CPU (61/61 active samples over 15 s) came from `SpriteAnimator`'s 8 fps timer setting `layer.contents` and triggering 8 `CA::Transaction::commit()` + `CA::Render::copy_image` + Mach IPC messages per second.
+- `PetWindow` also ran a 20 Hz `hoverTimer` continuously while awake even when the cursor was away from the pet, and `PomodoroMonitor.startLoop()` woke every 5 s even when stopped.
+
+### Built
+- `Sources/KairoApp/UI/SpriteAnimator.swift` + `Sources/KairoApp/UI/PetController.swift`: offloads looping `.idle` playback to a discrete `CAKeyframeAnimation(keyPath: "contents")` on `animator.layer` with the app timer stopped (`isIdleOffloaded == true`, `isTimerRunning == false`). Automatically hands back to the app timer for one-shots (`.roar`, `.alert`, `.wake`, `.sleep`), drag travel frames, and while `PetStage` mirrors frames (`setOffloadPaused(true)`), and clears both timer and CA animation on sleep-hold and `stop()`. `currentFrame` derives the active idle frame from `CACurrentMediaTime()` so pixel hit-testing stays accurate.
+- `Sources/KairoApp/UI/PetWindow.swift`: replaced the always-on 20 Hz `hoverTimer` with event-driven global + local mouse monitors (`.mouseMoved`, `.leftMouseDragged`, `.rightMouseDragged`; no Accessibility needed). Zero timers run while the cursor is outside the 128×128 pet frame; a 20 Hz `insideHoverTimer` runs only while the cursor is actually over the pet so animated sprite pixels stay hit-tested, and stops immediately on leave or `setHoverTracking(false)`.
+- `Sources/KairoCore/Pomodoro/Pomodoro.swift`: `PomodoroMonitor.startLoop()` now only runs the background task while a timer is active (starts on `start(work:rest:)` or saved state, exits on `stop()`).
+- `Tests/KairoAppTests/IdleCPUOptimizationTests.swift` (6 new tests): covers CA offload + live `layer.presentation()` frame cycling, one-shot/travel/stage-pause/reload/sleep-hold/stop transitions, event-driven hover tracking outside/opaque-inside/transparent-inside/off, and on-demand `PomodoroMonitor` loop.
+
+### Benchmark (interleaved A/B, `n = 5` fresh release launches each, scratch `KAIRO_HOME`, `scripts/fake-codexbar`, calendar off, awake pet visible, panel closed, 4 s settle + 12 s `proc_pid_rusage` window)
+| Metric | Before (median, min–max) | After (median, min–max) | Budget |
+|---|---:|---:|---:|
+| Idle awake CPU % | 0.535% (0.509–0.545%) | **0.047%** (0.037–0.050%) | < 0.5% |
+| Interrupt wakeups/s | 8.16 /s (8.00–8.25 /s) | **0.83 /s** (0.75–1.08 /s) | — |
+| `phys_footprint` | 27.52 MB (27.45–27.80 MB) | **27.36 MB** (27.17–27.77 MB) | < 80 MB |
+
+- Scope note: measured on bare release `.build/release/KairoApp` (built-in dragon, no periodic `codexbar` refresh during the 12 s window, cursor outside pet). Installed `.app` with Rayquaza atlas and 5-minute real `codexbar` refreshes was not re-measured because reinstalling ad-hoc would trigger a Calendar re-prompt.
+
+### Verification
+- `swift test` green twice in a row: **193 KairoCore + 70 KairoApp tests** (6 new).
+- `swift build -c release` clean.
+- Verified against real accounts: nothing. Exercised by hand on installed app: nothing (click/hover/drag on live desktop still to verify once Sunny approves signing + reinstall).
+
+## Bunny (t2w): v0.2.2 roar, flight, skin launch, sounds, memory, 2026-12-09
+
+- **Whole-body roar** (`UI/PetStage.swift`): on a click and on every notification the pet crouches, rears up about 25 % larger, leans in, shakes, and sends shockwave rings from the head. A click-through "stage" window around the pet draws it, and the real sprite is transparent meanwhile. Every notification now plays the `roar` frames. Skipped while off screen, while flying, and with Reduce Motion.
+- **Flight:** drag-and-drop flies an arc with a sideways weave (`TravelPlan.lift`, `.weave`), banking with the climb, a swell mid-air, a glowing trail, a burst at take-off and a squash plus shockwave on landing. 0.6 to 1.4 s, longer for longer trips.
+- **Skin at launch:** with a skin configured, the pet appears only once the skin answers, so the built-in dragon never flashes first. A skin that loads after the 3 s timeout still replaces the dragon (`SpriteAtlasLoader.load(late:)`).
+- **Sounds:** config.json `"sounds": {"volume": 0..1, "high"|"normal"|"low"|"click"|<event type>: path or system sound or "none"}`. Without entries, behaviour is unchanged.
+- **Memory:** each cropped atlas frame held its own decoded copy of the whole sheet (16 x 11 MB of Image IO). Cells are now copied out once (`SpriteAtlas.ownedCell`). phys_footprint, 5 fresh launches each: idle 110 -> 40 MB median, after 10 roars 166 -> 43 MB.
+- **Not in this commit:** Claude's (t2g) menu bar rings and kraken icon. The icon's reference image has an unknown licence and the repo is public. Skin art and sounds are in `~/Library/Application Support/Kairo/skins/`, not the repo.
+- **Gotcha:** ad-hoc signing means a new cdhash per build, so Calendar (and ~/Downloads) access is asked for again after every reinstall.

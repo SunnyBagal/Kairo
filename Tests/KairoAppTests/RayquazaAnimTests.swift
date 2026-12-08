@@ -8,10 +8,14 @@ import UniformTypeIdentifiers
     @Test func flightDirectionDurationAndReducedMotion() {
         let right = TravelPlan.make(from: CGPoint(x: 0, y: 10), to: CGPoint(x: 300, y: 10), reducedMotion: false)
         #expect(right.direction == .right)
-        #expect(right.duration == 0.5)
+        // Bunny: 0.45 s + distance / 1100, and an arc 40 + 0.3 x distance high at the middle.
+        #expect(abs(right.duration - (0.45 + 300.0 / 1100)) < 1e-9)
+        #expect(right.lift == 130)
         #expect(right.position(at: 0) == right.from)
         #expect(right.position(at: right.duration) == right.to)
-        #expect(right.position(at: right.duration / 2) == CGPoint(x: 150, y: 10))
+        // Plus the snake weave across the line (here vertical): weaveCount waves, faded at both ends.
+        let top = right.position(at: right.duration / 2)
+        #expect(abs(top.x - 150) < 1e-6 && abs(top.y - (140 + right.weaveOffset(at: 0.5))) < 1e-6)
 
         let left = TravelPlan.make(from: CGPoint(x: 40, y: 0), to: CGPoint(x: 0, y: 80), reducedMotion: false)
         #expect(left.direction == .left)

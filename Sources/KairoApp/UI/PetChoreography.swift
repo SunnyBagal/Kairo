@@ -18,12 +18,20 @@ struct TravelPlan: Equatable, Sendable {
     var to: CGPoint
     var direction: TravelDirection
     var reducedMotion: Bool
-    /// 0 jumps to `to` (reduced motion, or no real distance). Otherwise about 0.25...0.9 s.
+    /// 0 jumps to `to` (reduced motion, or no real distance). Otherwise 0.6...1.4 s, longer for longer trips.
     var duration: TimeInterval
+    /// Height of the arc above the straight line, at its middle (Bunny: the flight climbs, then dives in).
+    var lift: CGFloat = 0
+    /// Sideways weave across the A-to-B line (Sunny: fly like a snake), in points at its widest.
+    var weave: CGFloat = 0
 
-    static let speed: CGFloat = 600
-    static let minDuration: TimeInterval = 0.25
-    static let maxDuration: TimeInterval = 0.90
+    /// Full side-to-side waves over the trip.
+    static let weaveCount: CGFloat = 1.5
+    static let maxWeave: CGFloat = 16
+
+    static let minDuration: TimeInterval = 0.6
+    static let maxDuration: TimeInterval = 1.4
+    static let maxLift: CGFloat = 180
 
     static func make(from: CGPoint, to: CGPoint, reducedMotion: Bool) -> TravelPlan {
         let distance = hypot(to.x - from.x, to.y - from.y)
@@ -31,15 +39,38 @@ struct TravelPlan: Equatable, Sendable {
         if reducedMotion || distance < 0.5 {
             return TravelPlan(from: from, to: to, direction: direction, reducedMotion: true, duration: 0)
         }
-        let duration = min(maxDuration, max(minDuration, Double(distance / speed)))
-        return TravelPlan(from: from, to: to, direction: direction, reducedMotion: false, duration: duration)
+        let duration = min(maxDuration, max(minDuration, 0.45 + Double(distance) / 1100))
+        let lift = distance < 60 ? 0 : min(maxLift, 40 + distance * 0.3)
+        let weave = distance < 60 ? 0 : min(maxWeave, 6 + distance * 0.012)
+        return TravelPlan(from: from, to: to, direction: direction, reducedMotion: false, duration: duration,
+                          lift: lift, weave: weave)
+    }
+
+    /// Eased share of the trip done at `t` (smootherstep: a slow lift-off, a fast middle, a soft landing).
+    func progress(at t: TimeInterval) -> CGFloat {
+        if duration <= 0 { return 1 }
+        let u = CGFloat(min(max(t / duration, 0), 1))
+        return u * u * u * (u * (u * 6 - 15) + 10)
     }
 
     func position(at t: TimeInterval) -> CGPoint {
-        if duration <= 0 { return to }
-        let u = min(max(t / duration, 0), 1)
-        let eased = u * u * (3 - 2 * u)
-        return CGPoint(x: from.x + (to.x - from.x) * eased, y: from.y + (to.y - from.y) * eased)
+        if duration <= 0 || t >= duration { return to }
+        let e = progress(at: t)
+        var p = CGPoint(x: from.x + (to.x - from.x) * e, y: from.y + (to.y - from.y) * e + lift * sin(.pi * e))
+        let w = weaveOffset(at: e)
+        if w != 0 {
+            // Across the straight line from A to B (its left normal), so the body snakes either side of it.
+            let dx = to.x - from.x, dy = to.y - from.y, len = max(hypot(dx, dy), 0.0001)
+            p.x += -dy / len * w
+            p.y += dx / len * w
+        }
+        return p
+    }
+
+    /// The weave at eased progress `e`: `weaveCount` waves, faded in and out so A and B stay exact.
+    func weaveOffset(at e: CGFloat) -> CGFloat {
+        guard weave > 0 else { return 0 }
+        return weave * sin(2 * .pi * Self.weaveCount * e) * sin(.pi * e)
     }
 }
 
@@ -118,6 +149,8 @@ final class PetFlightClock {
 
     var isFlying: Bool { plan != nil }
     var current: CGPoint? { plan?.position(at: elapsed) }
+    /// The posed body at the current time (PetStage draws it).
+    var currentPose: FlightPose? { plan?.pose(at: elapsed) }
 
     func start(_ plan: TravelPlan) {
         cancel()

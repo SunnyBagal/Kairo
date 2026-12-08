@@ -41,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ui = PetController()
         let (config, _) = PetConfig.load(paths: paths)
         if let sound = config.alertSound { ui.setAlertSound(sound) }
+        ui.setSounds(volume: config.sounds.volume, clips: config.sounds.clips)
         ui.setEnabledProviders(config.enabledProviders.map(\.id))
         ui.setIdleMinutes(Double(config.idle.minutes))
         monitor = UsageMonitor(paths: paths, expected: UsageMonitor.claudeDirAccounts)

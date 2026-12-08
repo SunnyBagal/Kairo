@@ -134,6 +134,7 @@ public actor PomodoroMonitor {
     private let url: URL
     private let clock: @Sendable () -> Date
     private var loop: Task<Void, Never>?
+    private var loopEnabled = false
     private var onEvent: (@Sendable (PetEvent) async -> Void)?
     private var onChange: (@Sendable (PomodoroStatus) async -> Void)?
 
@@ -150,6 +151,7 @@ public actor PomodoroMonitor {
     public func start(work: Int, rest: Int) async -> PomodoroStatus {
         state = Pomodoro.start(work: work, rest: rest, now: clock())
         save()
+        if loopEnabled { ensureLoopRunning() }
         let st = Pomodoro.status(state, now: clock())
         await onChange?(st)
         return st
@@ -157,6 +159,8 @@ public actor PomodoroMonitor {
 
     public func stop() async -> PomodoroStatus {
         state = nil
+        loop?.cancel()
+        loop = nil
         try? FileManager.default.removeItem(at: url)
         let st = PomodoroStatus(running: false)
         await onChange?(st)
@@ -180,27 +184,42 @@ public actor PomodoroMonitor {
         return events
     }
 
-    /// Checks at most every 5 s and right at each phase end.
+    /// Checks at most every 5 s and right at each phase end, only while a timer is actually running.
     public func startLoop() {
-        guard loop == nil else { return }
+        loopEnabled = true
+        if state != nil { ensureLoopRunning() }
+    }
+
+    private func ensureLoopRunning() {
+        guard loop == nil, state != nil else { return }
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
                 await self.tick()
-                let wait = await self.secondsToNextCheck()
+                guard let wait = await self.secondsToNextCheckIfRunning() else { break }
                 try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
             }
+            await self?.clearLoopIfFinished()
         }
     }
 
+    private func clearLoopIfFinished() {
+        if state == nil { loop = nil }
+    }
+
     public func stopLoop() {
+        loopEnabled = false
         loop?.cancel()
         loop = nil
     }
 
-    func secondsToNextCheck() -> Double {
-        guard let s = state else { return 5 }
+    private func secondsToNextCheckIfRunning() -> Double? {
+        guard let s = state else { return nil }
         return min(5, max(0.2, s.phaseEndsAt.timeIntervalSince(clock()) + 0.05))
+    }
+
+    func secondsToNextCheck() -> Double {
+        secondsToNextCheckIfRunning() ?? 5
     }
 
     private func save() {

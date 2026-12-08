@@ -38,7 +38,8 @@ struct SpriteAtlas: Decodable {
               let width = properties[kCGImagePropertyPixelWidth] as? Int,
               let height = properties[kCGImagePropertyPixelHeight] as? Int,
               (1...4096).contains(width), (1...4096).contains(height),
-              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+              // Decode once, here on the loader's queue; the cells below copy out of this one bitmap.
+              let image = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else {
             throw LoadError.unreadableImage
         }
         guard width.isMultiple(of: atlas.columns), height.isMultiple(of: atlas.rows) else {
@@ -53,8 +54,8 @@ struct SpriteAtlas: Decodable {
                   (1...64).contains(animation.frames.count) else { throw LoadError.invalidAnimation(state.rawValue) }
             frames[state] = try animation.frames.map { column in
                 guard (0..<atlas.columns).contains(column),
-                      let crop = image.cropping(to: CGRect(x: column * cellWidth, y: animation.row * cellHeight,
-                                                           width: cellWidth, height: cellHeight)) else {
+                      let crop = ownedCell(of: image, x: column * cellWidth, y: animation.row * cellHeight,
+                                                     width: cellWidth, height: cellHeight) else {
                     throw LoadError.invalidAnimation(state.rawValue)
                 }
                 let frame = SpriteFrame(image: crop)
@@ -70,8 +71,8 @@ struct SpriteAtlas: Decodable {
             }
             moves[key] = try animation.frames.map { column in
                 guard (0..<atlas.columns).contains(column),
-                      let crop = image.cropping(to: CGRect(x: column * cellWidth, y: animation.row * cellHeight,
-                                                           width: cellWidth, height: cellHeight)) else {
+                      let crop = ownedCell(of: image, x: column * cellWidth, y: animation.row * cellHeight,
+                                                     width: cellWidth, height: cellHeight) else {
                     throw LoadError.invalidAnimation(key)
                 }
                 let frame = SpriteFrame(image: crop)
@@ -80,6 +81,19 @@ struct SpriteAtlas: Decodable {
             }
         }
         return (name, frames, moves)
+    }
+
+    /// One cell as its own small bitmap. A plain `cropping(to:)` keeps a reference to the whole sheet, and
+    /// once drawn each such crop held its own decoded copy of the full sheet: measured 16 x 11 MB of Image IO
+    /// for a 1536x1872 sheet. Copying each cell out (~0.15 MB) lets the sheet go after loading.
+    static func ownedCell(of sheet: CGImage, x: Int, y: Int, width: Int, height: Int) -> CGImage? {
+        guard let crop = sheet.cropping(to: CGRect(x: x, y: y, width: width, height: height)),
+              let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .none
+        ctx.draw(crop, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage()
     }
 }
 
@@ -131,12 +145,16 @@ enum SpriteAtlasLoader {
     static let defaultTimeout: TimeInterval = 3
 
     /// `read` is the blocking file work (default `loadNow`); tests inject a reader that hangs.
+    /// `late` gets the real result when the read finishes after the timeout (a slow disk, or a macOS
+    /// privacy prompt that was answered late), so the skin can still replace the built-in dragon.
     static func load(descriptor: URL, timeout: TimeInterval = defaultTimeout,
-                     read: @escaping @Sendable (URL) -> SpriteAtlasResult = SpriteAtlasLoader.loadNow) async -> SpriteAtlasResult {
+                     read: @escaping @Sendable (URL) -> SpriteAtlasResult = SpriteAtlasLoader.loadNow,
+                     late: (@Sendable (SpriteAtlasResult) -> Void)? = nil) async -> SpriteAtlasResult {
         await withCheckedContinuation { (cont: CheckedContinuation<SpriteAtlasResult, Never>) in
             let once = ResumeOnce(cont)
             DispatchQueue.global(qos: .userInitiated).async {
-                once.resume(read(descriptor))
+                let result = read(descriptor)
+                if !once.resume(result) { late?(result) }
             }
             DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) {
                 once.resume(.timedOut)
@@ -178,8 +196,11 @@ private final class ResumeOnce: @unchecked Sendable {
     private let lock = NSLock()
     private var cont: CheckedContinuation<SpriteAtlasResult, Never>?
     init(_ c: CheckedContinuation<SpriteAtlasResult, Never>) { cont = c }
-    func resume(_ r: SpriteAtlasResult) {
+    /// false if the continuation was already resumed (the other side got there first).
+    @discardableResult
+    func resume(_ r: SpriteAtlasResult) -> Bool {
         lock.lock(); let c = cont; cont = nil; lock.unlock()
         c?.resume(returning: r)
+        return c != nil
     }
 }

@@ -10,7 +10,12 @@ final class PetWindow: NSPanel {
 
     let spriteView: PetSpriteView
     private let defaults: UserDefaults
-    private var hoverTimer: Timer?
+    private var hoverMonitors: [Any] = []
+    /// Runs at 20 Hz only while the cursor is inside `frame`, so animated sprite edges stay clickable with
+    /// zero timer wakeups whenever the cursor is anywhere else on screen.
+    private var insideHoverTimer: Timer?
+    /// Injectable cursor reader for unit tests; defaults to `NSEvent.mouseLocation`.
+    var cursorLocation: () -> NSPoint = { NSEvent.mouseLocation }
 
     init(animator: SpriteAnimator, defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -42,37 +47,73 @@ final class PetWindow: NSPanel {
 
     // MARK: Click-through
 
-    /// While the window ignores mouse events it gets no mouseMoved, so poll the cursor position.
-    /// 20 Hz, only a rect test unless the cursor is over the window. Paused while dragging.
+    /// Event-driven hover tracking: global + local mouse monitors (no Accessibility needed) check a cheap
+    /// rect test on pointer motion. A 20 Hz timer runs only while the cursor is actually over the pet so
+    /// animated sprite pixels stay hit-tested; when the cursor is elsewhere or still, zero timers fire.
     private func startHoverTracking() {
-        guard hoverTimer == nil else { return }
+        guard hoverMonitors.isEmpty else { return }
+        let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
+        if let g = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
+            MainActor.assumeIsolated { self?.updateClickThrough() }
+        }) { hoverMonitors.append(g) }
+        if let l = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] e in
+            MainActor.assumeIsolated { self?.updateClickThrough() }
+            return e
+        }) { hoverMonitors.append(l) }
+        updateClickThrough()
+    }
+
+    private func startInsideHoverTimer() {
+        guard insideHoverTimer == nil else { return }
         let t = Timer(timeInterval: 0.05, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.updateClickThrough() }
         }
         t.tolerance = 0.02
         RunLoop.main.add(t, forMode: .common)
-        hoverTimer = t
+        insideHoverTimer = t
+    }
+
+    private func stopInsideHoverTimer() {
+        insideHoverTimer?.invalidate()
+        insideHoverTimer = nil
     }
 
     /// Phase 3: paused while the pet sleeps (any mouse movement wakes it and resumes tracking), so no
-    /// timer fires while asleep except the 15 s idle poll.
+    /// monitors or timers run while asleep except the 15 s idle poll.
     func setHoverTracking(_ on: Bool) {
         if on {
             startHoverTracking()
         } else {
-            hoverTimer?.invalidate()
-            hoverTimer = nil
+            for m in hoverMonitors { NSEvent.removeMonitor(m) }
+            hoverMonitors.removeAll()
+            stopInsideHoverTimer()
             ignoresMouseEvents = true
         }
     }
 
-    var isHoverTracking: Bool { hoverTimer != nil }
+    var isHoverTracking: Bool { !hoverMonitors.isEmpty }
+    var isInsideHoverTimerRunning: Bool { insideHoverTimer != nil }
 
     func updateClickThrough() {
-        if spriteView.isDragging { ignoresMouseEvents = false; return }
-        let p = NSEvent.mouseLocation
-        let hit = frame.contains(p) && spriteView.isOpaque(atScreenPoint: p)
+        if spriteView.isDragging {
+            ignoresMouseEvents = false
+            stopInsideHoverTimer()
+            return
+        }
+        let p = cursorLocation()
+        guard frame.contains(p) else {
+            if !ignoresMouseEvents { ignoresMouseEvents = true }
+            stopInsideHoverTimer()
+            return
+        }
+        let hit = spriteView.isOpaque(atScreenPoint: p)
         if ignoresMouseEvents == hit { ignoresMouseEvents = !hit }
+        if isHoverTracking { startInsideHoverTimer() }
+    }
+
+    override func setFrameOrigin(_ point: NSPoint) {
+        super.setFrameOrigin(point)
+        if isHoverTracking { updateClickThrough() }
     }
 
     // MARK: Position

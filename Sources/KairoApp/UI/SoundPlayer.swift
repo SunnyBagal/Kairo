@@ -8,13 +8,15 @@ private final class AudioBox: @unchecked Sendable {
     private let queue = DispatchQueue(label: "kairo.sound", qos: .userInitiated)
     private var player: AVAudioPlayer?  // queue-confined
 
-    init(url: URL) {
+    init(url: URL, volume: Float = 1) {
         queue.async { [self] in
             player = try? AVAudioPlayer(contentsOf: url)
+            player?.volume = volume
             player?.prepareToPlay()
         }
     }
 
+    func setVolume(_ v: Float) { queue.async { [self] in player?.volume = v } }
     func play() { queue.async { [self] in player?.currentTime = 0; player?.play() } }
     func stop() { queue.async { [self] in player?.stop() } }
 }
@@ -62,6 +64,13 @@ final class SoundPlayer {
     private(set) var playCount = 0
     var onChange: (() -> Void)?
 
+    /// v0.2.2 config "sounds": one volume for every sound, and sounds per event type / priority / click.
+    private(set) var volume: Float = 1
+    /// Resolved "sounds" entries. nil value = "none" (silent on purpose).
+    private var clips: [String: AudioBox?] = [:]
+    /// The key the last event sound came from ("default" = alertSound). For tests and logs.
+    private(set) var lastClipKey: String?
+
     var isMuted: Bool {
         get { defaults.bool(forKey: Self.mutedDefaultsKey) }
         set {
@@ -98,8 +107,58 @@ final class SoundPlayer {
             sound = NSSound(named: NSSound.Name(Self.defaultSoundName))
             soundName = Self.defaultSoundName
         }
-        if sound != nil, let url = SystemSounds.url(named: soundName) { audio = AudioBox(url: url) }
+        if sound != nil, let url = SystemSounds.url(named: soundName) { audio = AudioBox(url: url, volume: volume) }
+        sound?.volume = volume
         onChange?()
+    }
+
+    /// Applies config "sounds". Unknown names and missing files are logged and skipped (that key then
+    /// falls back as if it were not set).
+    func setSounds(volume v: Double, clips entries: [String: String]) {
+        volume = Float(min(1, max(0, v)))
+        audio?.setVolume(volume)
+        sound?.volume = volume
+        clips = [:]
+        for (key, value) in entries {
+            let name = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if name.lowercased() == "none" { clips[key] = .some(nil); continue }
+            if let url = Self.resolve(name) {
+                clips[key] = AudioBox(url: url, volume: volume)
+            } else {
+                NSLog("Kairo UI: sounds.%@ \"%@\" is not a readable file or system sound; ignored", key, name)
+            }
+        }
+        onChange?()
+    }
+
+    /// A file path (absolute or ~) that exists, else a system sound name.
+    static func resolve(_ name: String) -> URL? {
+        guard !name.isEmpty else { return nil }
+        if name.hasPrefix("/") || name.hasPrefix("~") {
+            let path = (name as NSString).expandingTildeInPath
+            return FileManager.default.isReadableFile(atPath: path) ? URL(fileURLWithPath: path) : nil
+        }
+        return SystemSounds.url(named: name)
+    }
+
+    /// The sound for an event: by type, then priority; with neither set, high priority plays the alert
+    /// sound and the rest stay silent. Same mute and 3 s cooldown as `playAlert`.
+    @discardableResult
+    func playEvent(type: String, priority: String, now: Date = Date()) -> Bool {
+        let key = clips[type] != nil ? type : (clips[priority] != nil ? priority : nil)
+        guard let key else {
+            guard priority == "high" else { return false }
+            let played = playAlert(now: now)
+            if played { lastClipKey = "default" }
+            return played
+        }
+        guard let clip = clips[key] ?? nil else { return false }  // "none"
+        guard !isMuted, now.timeIntervalSince(lastPlay) >= cooldown else { return false }
+        lastPlay = now
+        playCount += 1
+        lastClipKey = key
+        clip.play()
+        return true
     }
 
     /// Returns true if a sound was started (or would have been, with "none"). Never blocks the main
@@ -124,7 +183,15 @@ final class SoundPlayer {
     @discardableResult
     func playClick() -> Bool {
         guard !isMuted else { return false }
+        if let entry = clips["click"] {
+            guard let clip = entry else { return false }  // "none"
+            playCount += 1
+            lastClipKey = "click"
+            clip.play()
+            return true
+        }
         playCount += 1
+        lastClipKey = "default"
         if let audio {
             audio.play()
         } else if let sound {

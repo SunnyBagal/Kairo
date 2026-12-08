@@ -98,11 +98,11 @@ import UniformTypeIdentifiers
         #expect(pet.animator.library.skinName == nil)
         #expect(pet.animator.currentFrame?.image === builtIn)
 
-        // A result that arrives after the timeout is dropped.
+        // Sunny (v0.2.2): a skin that arrives after the timeout still replaces the built-in dragon.
         gate.signal()
         try await Task.sleep(for: .milliseconds(200))
-        #expect(pet.spriteStatus.state == .timedOut)
-        #expect(pet.animator.library.skinName == nil)
+        #expect(pet.spriteStatus.state == .loaded)
+        #expect(pet.animator.library.skinName == "Late skin")
     }
 
     @Test func fifoAtlasPathFailsFastWithAReason() async throws {

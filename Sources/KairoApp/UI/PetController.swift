@@ -27,6 +27,8 @@ final class PetController {
     /// v0.2.1: another app's borderless full-screen window covers the pet's screen (see FullScreenCover.swift).
     let fullScreen = FullScreenCoverWatcher()
     let flight = PetFlightClock()
+    /// Whole-body effects (flight trail, roar). See PetStage.swift.
+    let stage = PetStage()
     let orb = OrbPlayback()
     var clickGuard = ClickRoarGuard()
     var screenSpaces: () -> [ScreenSpace] = ScreenClamp.liveScreens
@@ -56,8 +58,11 @@ final class PetController {
     var loginItem: LoginItemHooks?
     /// The user's own choice (menu "Hide Pet"), saved. A full-screen cover never changes it.
     private(set) var isPetHidden: Bool
-    /// Hidden for any reason: by the user, or while another app covers the pet's screen.
-    var isPetOffScreen: Bool { isPetHidden || fullScreen.isCovered }
+    /// Hidden for any reason: by the user, while another app covers the pet's screen, or at launch while
+    /// the configured skin is still loading (so the built-in dragon never flashes up first).
+    var isPetOffScreen: Bool { isPetHidden || fullScreen.isCovered || waitingForSkin }
+    /// Launch: a skin is configured and has not answered yet.
+    private(set) var waitingForSkin = false
     /// While set and in the future, events are recorded in Recent but show no bubble, play no sound and do
     /// not unhide or wake the pet. Saved, so a restart keeps the pause.
     private(set) var alertsPausedUntil: Date?
@@ -122,7 +127,7 @@ final class PetController {
         fullScreen.onChange = { [weak self] covered in
             guard let self else { return }
             if !covered { self.releaseHeldEvents() }
-            guard !self.isPetHidden else { return }
+            guard !self.isPetHidden, !self.waitingForSkin else { return }
             covered ? self.orderOutPet() : self.orderInPet()
         }
 
@@ -141,7 +146,7 @@ final class PetController {
         bar.install()
         menuBar = bar
         if let until = alertsPausedUntil { schedulePauseEnd(at: until) }
-        if !isPetHidden { petWindow.show() }
+        showPetAtLaunch()
         petWindow.addChildWindow(bubbleWindow, ordered: .above)
         petWindow.addChildWindow(pomodoroWindow, ordered: .above)
         bubbleWindow.prewarm()
@@ -180,8 +185,15 @@ final class PetController {
             bubbles.add(event)
         }
         panelModel.record(event)
-        animator.play(event.anim)
-        if event.priority == .high { sound.playAlert() }
+        // Sunny: every notification roars with the whole body (roar frames + PetStage), not just the mouth.
+        // A flight in progress keeps flying; the notification still lands as a bubble.
+        if flight.isFlying {
+            animator.play(event.anim == .idle ? .idle : .alert)
+        } else {
+            animator.play(.roar)
+            bodyRoar()
+        }
+        sound.playEvent(type: event.type, priority: event.priority.rawValue)
         // Collapsed Recent keeps the panel height, so only an expanded list needs a re-measure.
         if panelWindow.isVisible && panelModel.recentExpanded { refitPanelSoon() }
     }
@@ -190,6 +202,11 @@ final class PetController {
     /// nil or empty keeps the default, Glass.
     func setAlertSound(_ name: String?) {
         sound.setAlertSound(name)
+    }
+
+    /// v0.2.2 config "sounds": volume, and sounds per event type, priority or click.
+    func setSounds(volume: Double, clips: [String: String]) {
+        sound.setSounds(volume: volume, clips: clips)
     }
 
     /// Bridge for PetCore's PetEvent (any Encodable that matches CONTRACTS section 2).
@@ -226,11 +243,12 @@ final class PetController {
         isPetHidden = false
         defaults.set(false, forKey: Self.hiddenDefaultsKey)
         updateFullScreenWatch()  // checks at once: showing it over a full-screen video keeps it away
-        if !fullScreen.isCovered { orderInPet() }
+        if !fullScreen.isCovered && !waitingForSkin { orderInPet() }
     }
 
     /// The one path that takes the pet off screen: the menu's Hide Pet, and a full-screen cover.
     private func orderOutPet() {
+        stage.cancel()
         panelWindow.hide()
         petWindow.spriteView.destinationMarker.hideMarker()
         petWindow.setHoverTracking(false)
@@ -320,17 +338,46 @@ final class PetController {
 
     // MARK: Sprite atlas (never blocks launch)
 
+    /// With a skin configured, the pet appears only once the skin answers (loaded, failed or timed out),
+    /// so Sunny's skin is the first thing on screen, never the built-in dragon.
+    func showPetAtLaunch() {
+        if let d = atlasDescriptor, FileManager.default.fileExists(atPath: d.path) {
+            waitingForSkin = true
+            return
+        }
+        if !isPetHidden { petWindow.show() }
+    }
+
+    private func endSkinWait() {
+        guard waitingForSkin else { return }
+        waitingForSkin = false
+        if !isPetHidden && !fullScreen.isCovered { orderInPet() }
+    }
+
     /// The built-in dragon is already showing. Load the configured atlas in the background and swap
     /// only if it loads within `atlasTimeout`; otherwise keep the built-in dragon and record why.
     func loadAtlas() {
         guard atlasTask == nil, let descriptor = atlasDescriptor else { return }
         setSpriteStatus(.loading)
         let timeout = atlasTimeout, reader = atlasReader
+        let late: @Sendable (SpriteAtlasResult) -> Void = { [weak self] result in
+            Task { @MainActor in self?.applyLateAtlas(result) }
+        }
         atlasTask = Task { @MainActor [weak self] in
-            let result = await SpriteAtlasLoader.load(descriptor: descriptor, timeout: timeout, read: reader)
+            let result = await SpriteAtlasLoader.load(descriptor: descriptor, timeout: timeout, read: reader, late: late)
             self?.applyAtlas(result)
         }
     }
+
+    /// The read finished after the timeout. A loaded skin still replaces the built-in dragon.
+    private func applyLateAtlas(_ result: SpriteAtlasResult) {
+        guard case .loaded = result, spriteStatus.state == .timedOut else { return }
+        NSLog("Kairo UI: sprites: the atlas arrived after the timeout; switching to it")
+        applyAtlas(result)
+        onLateAtlas?()
+    }
+    /// Tests: called after a late skin is applied.
+    var onLateAtlas: (() -> Void)?
 
     /// Waits for the background atlas load (tests).
     func atlasLoadFinished() async { await atlasTask?.value }
@@ -350,6 +397,7 @@ final class PetController {
             setSpriteStatus(.timedOut(atlasTimeout))
         }
         NSLog("Kairo UI: sprites: %@", spriteStatus.line)
+        endSkinWait()
     }
 
     private func setSpriteStatus(_ s: SpriteSkinStatus) {
@@ -487,6 +535,7 @@ final class PetController {
         let script = clickGuard.claim(panelOpen: false, reducedMotion: prefersReducedMotion())
         guard script.roars else { return }
         animator.play(.roar)
+        bodyRoar()
         sound.playClick()
         orb.start(script)
     }
@@ -499,6 +548,7 @@ final class PetController {
         if flight.isFlying {
             flight.cancel()
             animator.endTravel()
+            stage.cancel()
         }
     }
 
@@ -507,6 +557,11 @@ final class PetController {
         let clamped = ScreenClamp.origin(proposed, size: petWindow.frame.size, screens: screenSpaces())
         let plan = TravelPlan.make(from: from, to: clamped, reducedMotion: prefersReducedMotion())
         if plan.duration > 0 { animator.beginTravel(plan.direction) }
+        if plan.duration > 0 && !isPetOffScreen {
+            stage.beginFlight(plan, size: petWindow.frame.size, image: animator.currentFrame?.image,
+                              scale: petWindow.backingScaleFactor, below: petWindow)
+            setRealSpriteVisible(false)
+        }
         flight.start(plan)
     }
 
@@ -514,6 +569,8 @@ final class PetController {
         flight.onSample = { [weak self] point, landed in
             guard let self else { return }
             self.petWindow.setFrameOrigin(point)
+            if let pose = self.flight.currentPose { self.stage.updateFlight(pose) }
+            if landed { self.stage.land(at: point) }
             if landed {
                 self.animator.endTravel()
                 self.petWindow.savePosition()
@@ -521,6 +578,8 @@ final class PetController {
             }
         }
         orb.onBeat = { [weak self] beat in self?.showOrb(beat) }
+        stage.onFinish = { [weak self] in self?.setRealSpriteVisible(true) }
+        animator.onRender = { [weak self] image in self?.stage.updateContents(image) }
         orb.onReveal = { [weak self] in
             // The usage panel joins full-screen Spaces. Leave it closed while the pet is covered.
             guard let self, !self.isPetOffScreen else { return }
@@ -530,6 +589,25 @@ final class PetController {
             self?.clickGuard.finish()
             self?.hideOrb()
         }
+    }
+
+    /// The whole-body roar (click and notifications). Skipped while off screen, flying or with Reduce Motion.
+    func bodyRoar() {
+        guard !isPetOffScreen, !flight.isFlying, !prefersReducedMotion(), petWindow.isVisible else { return }
+        let frame = animator.currentFrame
+        let head = (frame ?? animator.library.frames(for: .idle).first)?.head ?? (point: CGPoint(x: 0.5, y: 0.7), facesLeft: true)
+        stage.roar(frame: petWindow.frame, image: frame?.image, scale: petWindow.backingScaleFactor,
+                   head: head.point, facesLeft: head.facesLeft, below: petWindow)
+        setRealSpriteVisible(false)
+    }
+
+    /// The real sprite turns transparent while PetStage draws it; hit testing and bubbles are unaffected.
+    private func setRealSpriteVisible(_ visible: Bool) {
+        animator.setOffloadPaused(!visible)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        animator.layer.opacity = visible ? 1 : 0
+        CATransaction.commit()
     }
 
     private func showOrb(_ beat: OrbBeat) {

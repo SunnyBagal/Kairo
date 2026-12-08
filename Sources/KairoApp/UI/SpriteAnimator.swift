@@ -208,11 +208,18 @@ struct SpriteLibrary {
 /// idle and sleep loop; one-shots play once and fall back to idle (or to sleep if we were asleep).
 @MainActor
 final class SpriteAnimator {
+    static let idleAnimationKey = "kairo.idleFrames"
+
     let layer = CALayer()
     private(set) var state: PetAnimState = .idle
     private(set) var library: SpriteLibrary
     private var frameIndex = 0
     private var timer: Timer?
+    private var isStarted = false
+    /// Pauses Core Animation idle offload while PetStage mirrors frames (e.g. built-in dragon flight).
+    private var offloadPaused = false
+    /// Media time when the current Core Animation idle loop began; non-nil iff CA owns idle playback.
+    private var idleLoopStart: CFTimeInterval?
     private var restingState: PetAnimState = .idle
     let fps: Double
     /// Phase 3 idle sleep: the sleep animation plays once, then its last frame is held and the frame
@@ -225,6 +232,8 @@ final class SpriteAnimator {
     private var travelFrameIndex = 0
 
     var isTraveling: Bool { travelDirection != nil }
+    /// true while Core Animation drives the looping idle frames in WindowServer with no app timer.
+    var isIdleOffloaded: Bool { idleLoopStart != nil }
 
     var currentFrame: SpriteFrame? {
         if let direction = travelDirection {
@@ -232,7 +241,12 @@ final class SpriteAnimator {
             if !moving.isEmpty { return moving[travelFrameIndex % moving.count] }
         }
         let f = library.frames(for: state)
-        return f.isEmpty ? nil : f[min(frameIndex, f.count - 1)]
+        guard !f.isEmpty else { return nil }
+        if let start = idleLoopStart, state == .idle {
+            let elapsed = max(0, CACurrentMediaTime() - start)
+            return f[Int(elapsed * fps) % f.count]
+        }
+        return f[min(frameIndex, f.count - 1)]
     }
 
     init(library: SpriteLibrary, fps: Double = 8) {
@@ -246,6 +260,45 @@ final class SpriteAnimator {
     }
 
     func start() {
+        isStarted = true
+        syncDriver()
+    }
+
+    func stop() {
+        isStarted = false
+        syncDriver()
+    }
+
+    var isTimerRunning: Bool { timer != nil }
+
+    /// Temporarily keeps frame stepping on the app timer when a caller (PetStage) needs `onRender` callbacks.
+    func setOffloadPaused(_ paused: Bool) {
+        guard paused != offloadPaused else { return }
+        offloadPaused = paused
+        syncDriver()
+    }
+
+    private var canOffloadIdle: Bool {
+        isStarted && !offloadPaused && state == .idle && !isSleeping && !isHolding
+            && travelDirection == nil && library.frames(for: .idle).count > 1
+    }
+
+    private func syncDriver() {
+        if !isStarted || isHolding {
+            stopTimer()
+            removeIdleOffload()
+            return
+        }
+        if canOffloadIdle {
+            stopTimer()
+            installIdleOffloadIfNeeded()
+        } else {
+            removeIdleOffload()
+            startTimerIfNeeded()
+        }
+    }
+
+    private func startTimerIfNeeded() {
         guard timer == nil else { return }
         let t = Timer(timeInterval: 1 / fps, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.advanceFrame() }
@@ -255,9 +308,38 @@ final class SpriteAnimator {
         timer = t
     }
 
-    func stop() { timer?.invalidate(); timer = nil }
+    private func stopTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
 
-    var isTimerRunning: Bool { timer != nil }
+    private func installIdleOffloadIfNeeded() {
+        guard idleLoopStart == nil else { return }
+        let frames = library.frames(for: .idle)
+        guard frames.count > 1 else { return }
+        let startIdx = frameIndex % frames.count
+        let rotated = Array(frames[startIdx...] + frames[..<startIdx])
+        let anim = CAKeyframeAnimation(keyPath: "contents")
+        anim.values = rotated.map(\.image)
+        anim.calculationMode = .discrete
+        anim.duration = Double(rotated.count) / fps
+        anim.repeatCount = .infinity
+        anim.isRemovedOnCompletion = false
+        layer.contents = rotated[0].image
+        layer.add(anim, forKey: Self.idleAnimationKey)
+        idleLoopStart = CACurrentMediaTime() - Double(startIdx) / fps
+    }
+
+    private func removeIdleOffload() {
+        guard let start = idleLoopStart else { return }
+        let count = library.frames(for: .idle).count
+        if count > 0 {
+            let elapsed = max(0, CACurrentMediaTime() - start)
+            frameIndex = Int(elapsed * fps) % count
+        }
+        idleLoopStart = nil
+        layer.removeAnimation(forKey: Self.idleAnimationKey)
+    }
 
     /// Fall asleep: play `sleep` once and hold its last frame. A one-shot in progress (wake, alert, roar)
     /// is not cut: it finishes, then the pet goes to sleep.
@@ -291,10 +373,12 @@ final class SpriteAnimator {
     }
 
     func reload(_ library: SpriteLibrary) {
+        removeIdleOffload()
         self.library = library
         // A held sleep frame stays the (new) last sleep frame; otherwise restart the current state.
         frameIndex = isHolding ? max(library.frames(for: state).count - 1, 0) : 0
         render()
+        syncDriver()
     }
 
     /// Flight frames, when the atlas has them. No move row keeps the current frame. Does not change `state`.
@@ -306,7 +390,7 @@ final class SpriteAnimator {
         }
         travelDirection = direction
         travelFrameIndex = 0
-        if isHolding { resume() }
+        if isHolding { resume() } else { syncDriver() }
         render()
     }
 
@@ -315,6 +399,7 @@ final class SpriteAnimator {
         travelDirection = nil
         travelFrameIndex = 0
         render()
+        syncDriver()
     }
 
     /// Looping states replace the resting state. A one-shot interrupts a looping state or a one-shot of
@@ -332,13 +417,16 @@ final class SpriteAnimator {
     }
 
     private func switchTo(_ s: PetAnimState) {
+        removeIdleOffload()
         state = s
         frameIndex = 0
         render()
+        syncDriver()
     }
 
     /// One frame step; the frame timer calls this. Internal so tests can step frames deterministically.
     func advanceFrame() {
+        if idleLoopStart != nil { removeIdleOffload() }
         if let direction = travelDirection {
             let moving = library.travelFrames(for: direction)
             if moving.count > 1 { travelFrameIndex = (travelFrameIndex + 1) % moving.count }
@@ -363,10 +451,15 @@ final class SpriteAnimator {
             frameIndex = 0
         }
         render()
+        if state == .idle { syncDriver() }
     }
+
+    /// Every rendered frame (PetStage mirrors it while an effect hides the real sprite).
+    var onRender: ((CGImage?) -> Void)?
 
     private func render() {
         layer.contents = currentFrame?.image
+        onRender?(currentFrame?.image)
     }
 }
 

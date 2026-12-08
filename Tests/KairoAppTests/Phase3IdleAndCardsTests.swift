@@ -62,20 +62,21 @@ import Testing
         pet.animator.stop()
         #expect(!pet.idle.isAsleep)
         #expect(!pet.animator.isSleeping)
-        #expect(pet.animator.state == .alert)
+        // Every notification roars (Sunny, v0.2.2), whatever anim the event asked for.
+        #expect(pet.animator.state == .roar)
 
         idleSeconds.wrappedValue = 600
         pet.idle.check()
         #expect(!pet.idle.isAsleep)
-        #expect(pet.animator.state == .alert)
+        #expect(pet.animator.state == .roar)
 
         now.wrappedValue = now.wrappedValue.addingTimeInterval(IdleWatcher.eventGrace + 1)
         pet.idle.check()
         pet.animator.stop()
         #expect(pet.idle.isAsleep)
         #expect(pet.animator.isSleeping)
-        // The alert one-shot is not cut. Sleep starts when it finishes.
-        #expect(pet.animator.state == .alert)
+        // The roar one-shot is not cut. Sleep starts when it finishes.
+        #expect(pet.animator.state == .roar)
     }
 
     @Test func wakeAnimationFinishesThenThePetGoesBackToSleep() {
