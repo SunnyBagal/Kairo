@@ -87,6 +87,40 @@ struct SpriteFrame: @unchecked Sendable {
         }
         return false
     }
+
+    /// Horizontal flip for a move row that only defines one facing. The mask is rebuilt from the image.
+    func mirroredHorizontally() -> SpriteFrame {
+        let w = image.width, h = image.height
+        guard w > 0, h > 0,
+              let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return self }
+        ctx.translateBy(x: CGFloat(w), y: 0)
+        ctx.scaleBy(x: -1, y: 1)
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard let flipped = ctx.makeImage() else { return self }
+        return SpriteFrame(image: flipped)
+    }
+}
+
+/// Move rows waiting for `SpriteLibrary.atlas(name:frames:)`. The lock is the synchronization.
+private final class MoveStash: @unchecked Sendable {
+    static let shared = MoveStash()
+    private let lock = NSLock()
+    private var pending: [String: [String: [SpriteFrame]]] = [:]
+
+    func store(name: String, moves: [String: [SpriteFrame]]) {
+        lock.lock()
+        if moves.isEmpty { pending.removeValue(forKey: name) } else { pending[name] = moves }
+        lock.unlock()
+    }
+
+    func take(name: String) -> [String: [SpriteFrame]] {
+        lock.lock()
+        let value = pending.removeValue(forKey: name) ?? [:]
+        lock.unlock()
+        return value
+    }
 }
 
 /// All frames for all states. Missing or broken states fall back to placeholders, per state.
@@ -94,6 +128,8 @@ struct SpriteLibrary {
     private(set) var frames: [PetAnimState: [SpriteFrame]] = [:]
     private(set) var sources: [PetAnimState: String] = [:]  // Frame origins for diagnostics.
     private(set) var skinName: String?
+    /// Optional atlas keys `left` and `right`. Empty for the built-in dragon and for skins that omit them.
+    private(set) var moveFrames: [String: [SpriteFrame]] = [:]
 
     /// The built-in original dragon (bundled PNGs, else in-memory placeholders). Synchronous and local:
     /// this is what shows at launch. A configured atlas is loaded separately by `SpriteAtlasLoader`.
@@ -124,17 +160,47 @@ struct SpriteLibrary {
         return out
     }
 
-    /// A library made from a loaded atlas.
-    static func atlas(name: String, frames: [PetAnimState: [SpriteFrame]]) -> SpriteLibrary {
+    /// Called from the atlas loader. `atlas(name:frames:)` picks this up so PetController stays unchanged.
+    static func storeMoves(name: String, moves: [String: [SpriteFrame]]) {
+        MoveStash.shared.store(name: name, moves: moves)
+    }
+
+    private static func takeMoves(name: String) -> [String: [SpriteFrame]] {
+        MoveStash.shared.take(name: name)
+    }
+
+    /// A library made from a loaded atlas. One facing is mirrored when the other key is absent.
+    /// Pass `moves` in tests. A nil `moves` uses the rows stored by the loader for this name.
+    static func atlas(name: String, frames: [PetAnimState: [SpriteFrame]], moves: [String: [SpriteFrame]]? = nil) -> SpriteLibrary {
         var lib = SpriteLibrary()
         lib.skinName = name
         lib.frames = frames
         lib.sources = frames.mapValues { "atlas(\($0.count))" }
+        lib.moveFrames = completedMoves(moves ?? takeMoves(name: name))
         return lib
+    }
+
+    static func completedMoves(_ raw: [String: [SpriteFrame]]) -> [String: [SpriteFrame]] {
+        var moves = raw
+        let left = moves["left"] ?? []
+        let right = moves["right"] ?? []
+        if left.isEmpty, !right.isEmpty { moves["left"] = right.map { $0.mirroredHorizontally() } }
+        if right.isEmpty, !left.isEmpty { moves["right"] = left.map { $0.mirroredHorizontally() } }
+        if moves["left"]?.isEmpty != false { moves["left"] = nil }
+        if moves["right"]?.isEmpty != false { moves["right"] = nil }
+        return moves
     }
 
     func frames(for state: PetAnimState) -> [SpriteFrame] {
         frames[state] ?? frames[.idle] ?? []
+    }
+
+    func travelFrames(for direction: TravelDirection) -> [SpriteFrame] {
+        switch direction {
+        case .left: moveFrames["left"] ?? []
+        case .right: moveFrames["right"] ?? []
+        case .none: []
+        }
     }
 }
 
@@ -154,8 +220,17 @@ final class SpriteAnimator {
     private(set) var isSleeping = false
     /// true while a held frame is shown and the timer is off.
     private(set) var isHolding = false
+    /// Side mode for a drag flight. Not a PetAnimState: idle/alert/roar contracts stay as they are.
+    private(set) var travelDirection: TravelDirection?
+    private var travelFrameIndex = 0
+
+    var isTraveling: Bool { travelDirection != nil }
 
     var currentFrame: SpriteFrame? {
+        if let direction = travelDirection {
+            let moving = library.travelFrames(for: direction)
+            if !moving.isEmpty { return moving[travelFrameIndex % moving.count] }
+        }
         let f = library.frames(for: state)
         return f.isEmpty ? nil : f[min(frameIndex, f.count - 1)]
     }
@@ -222,9 +297,30 @@ final class SpriteAnimator {
         render()
     }
 
+    /// Flight frames, when the atlas has them. No move row keeps the current frame. Does not change `state`.
+    func beginTravel(_ direction: TravelDirection) {
+        let frames = library.travelFrames(for: direction)
+        guard direction != .none, !frames.isEmpty else {
+            endTravel()
+            return
+        }
+        travelDirection = direction
+        travelFrameIndex = 0
+        if isHolding { resume() }
+        render()
+    }
+
+    func endTravel() {
+        guard travelDirection != nil else { return }
+        travelDirection = nil
+        travelFrameIndex = 0
+        render()
+    }
+
     /// Looping states replace the resting state. A one-shot interrupts a looping state or a one-shot of
     /// lower-or-equal rank; a lower-rank one-shot never cuts a roar short.
     func play(_ next: PetAnimState) {
+        if travelDirection != nil { endTravel() }
         if isHolding { resume() }
         if next.loops {
             restingState = next
@@ -243,6 +339,12 @@ final class SpriteAnimator {
 
     /// One frame step; the frame timer calls this. Internal so tests can step frames deterministically.
     func advanceFrame() {
+        if let direction = travelDirection {
+            let moving = library.travelFrames(for: direction)
+            if moving.count > 1 { travelFrameIndex = (travelFrameIndex + 1) % moving.count }
+            render()
+            return
+        }
         let count = library.frames(for: state).count
         if frameIndex + 1 < count {
             frameIndex += 1

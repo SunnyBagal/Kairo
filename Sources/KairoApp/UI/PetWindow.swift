@@ -111,13 +111,18 @@ final class PetWindow: NSPanel {
 final class PetSpriteView: NSView {
     let animator: SpriteAnimator
     var onClick: (() -> Void)?
+    var onPointerDown: (() -> Void)?
     var onDragBegan: (() -> Void)?
     var onDragEnded: (() -> Void)?
+    /// Drop point in screen coordinates. The pet stays put until this returns; flight saves on landing.
+    var onDrop: ((NSPoint) -> Void)?
     var menuProvider: (() -> NSMenu?)?
+    var screenSpaces: () -> [ScreenSpace] = ScreenClamp.liveScreens
 
     private(set) var isDragging = false
     private var mouseDownScreen: NSPoint?
     private var windowOriginAtDown: NSPoint = .zero
+    let destinationMarker = DestinationMarker()
 
     init(animator: SpriteAnimator) {
         self.animator = animator
@@ -177,32 +182,55 @@ final class PetSpriteView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        mouseDownScreen = NSEvent.mouseLocation
+        onPointerDown?()
+        mouseDownScreen = screenLocation(of: event)
         windowOriginAtDown = window?.frame.origin ?? .zero
         isDragging = false
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let start = mouseDownScreen, let window else { return }
-        let now = NSEvent.mouseLocation
+        let now = screenLocation(of: event)
         let dx = now.x - start.x, dy = now.y - start.y
         if !isDragging {
             guard hypot(dx, dy) >= 3 else { return }
             isDragging = true
             onDragBegan?()
         }
-        window.setFrameOrigin(NSPoint(x: windowOriginAtDown.x + dx, y: windowOriginAtDown.y + dy))
+        // The pet stays at the drag's start. The ring shows where it will land.
+        let proposed = NSPoint(x: windowOriginAtDown.x + dx, y: windowOriginAtDown.y + dy)
+        let clamped = ScreenClamp.origin(proposed, size: window.frame.size, screens: screenSpaces())
+        destinationMarker.place(at: clamped, size: window.frame.size)
     }
 
     override func mouseUp(with event: NSEvent) {
-        defer { mouseDownScreen = nil; isDragging = false }
+        defer {
+            mouseDownScreen = nil
+            isDragging = false
+            destinationMarker.hideMarker()
+        }
         if isDragging {
-            (window as? PetWindow)?.clampToScreens()
-            (window as? PetWindow)?.savePosition()
+            let now = screenLocation(of: event)
+            let dx = now.x - (mouseDownScreen?.x ?? now.x)
+            let dy = now.y - (mouseDownScreen?.y ?? now.y)
+            let proposed = NSPoint(x: windowOriginAtDown.x + dx, y: windowOriginAtDown.y + dy)
+            let clamped = ScreenClamp.origin(proposed, size: window?.frame.size ?? PetWindow.spriteSize, screens: screenSpaces())
+            if let onDrop {
+                onDrop(clamped)
+            } else {
+                window?.setFrameOrigin(clamped)
+                (window as? PetWindow)?.savePosition()
+            }
             onDragEnded?()
         } else if mouseDownScreen != nil {
             onClick?()
         }
+    }
+
+    /// Event location in screen space, so a test can drag without moving the cursor.
+    private func screenLocation(of event: NSEvent) -> NSPoint {
+        guard let window = event.window ?? self.window else { return NSEvent.mouseLocation }
+        return window.convertPoint(toScreen: event.locationInWindow)
     }
 
     override func rightMouseDown(with event: NSEvent) {

@@ -118,4 +118,19 @@ final class SoundPlayer {
         }
         return true
     }
+
+    /// A click's roar. Mute and `alertSound: none` match `playAlert`. The 3 s alert cooldown does not apply,
+    /// so a click still sounds just after an alert, and one click does not swallow the next alert.
+    @discardableResult
+    func playClick() -> Bool {
+        guard !isMuted else { return false }
+        playCount += 1
+        if let audio {
+            audio.play()
+        } else if let sound {
+            sound.stop()
+            sound.play()
+        }
+        return true
+    }
 }

@@ -10,6 +10,7 @@
 // (e.g. 50 `pet notify` in 2 s) only appends to a capped list and coalesces into one layout pass.
 import AppKit
 import KairoCore
+import QuartzCore
 
 @MainActor
 final class PetController {
@@ -25,6 +26,18 @@ final class PetController {
     let pomodoroWindow: PomodoroBadgeWindow
     /// v0.2.1: another app's borderless full-screen window covers the pet's screen (see FullScreenCover.swift).
     let fullScreen = FullScreenCoverWatcher()
+    let flight = PetFlightClock()
+    let orb = OrbPlayback()
+    var clickGuard = ClickRoarGuard()
+    var screenSpaces: () -> [ScreenSpace] = ScreenClamp.liveScreens
+    var prefersReducedMotion: () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+    private let orbLayer: CALayer = {
+        let layer = CALayer()
+        layer.contentsGravity = .resizeAspect
+        layer.isHidden = true
+        layer.actions = ["contents": NSNull(), "bounds": NSNull(), "position": NSNull(), "hidden": NSNull()]
+        return layer
+    }()
 
     var onRefreshRequested: (() -> Void)? {
         didSet { panelModel.onRefresh = onRefreshRequested }
@@ -114,10 +127,13 @@ final class PetController {
         }
 
         let view = petWindow.spriteView
-        view.onClick = { [weak self] in self?.idle.wake(byEvent: false); self?.togglePanel() }
+        view.onClick = { [weak self] in self?.handleClick() }
+        view.onPointerDown = { [weak self] in self?.freezeFlight() }
         view.onDragBegan = { [weak self] in self?.panelWindow.hide() }
+        view.onDrop = { [weak self] origin in self?.fly(to: origin) }
         view.onDragEnded = { [weak self] in self?.layoutBubbles() }
         view.menuProvider = { [weak self] in self?.contextMenu() }
+        wireMotion()
     }
 
     func start() {
@@ -216,6 +232,7 @@ final class PetController {
     /// The one path that takes the pet off screen: the menu's Hide Pet, and a full-screen cover.
     private func orderOutPet() {
         panelWindow.hide()
+        petWindow.spriteView.destinationMarker.hideMarker()
         petWindow.setHoverTracking(false)
         bubbleWindow.orderOut(nil)
         pomodoroWindow.orderOut(nil)
@@ -456,6 +473,79 @@ final class PetController {
         } else {
             openPanel()
         }
+    }
+
+    /// Click roars once and opens the panel when the orb flares. Closing an open panel does not roar.
+    /// A second click while the orb is running is ignored.
+    func handleClick() {
+        idle.wake(byEvent: false)
+        if clickGuard.running { return }
+        if panelWindow.isVisible {
+            panelWindow.hide()
+            return
+        }
+        let script = clickGuard.claim(panelOpen: false, reducedMotion: prefersReducedMotion())
+        guard script.roars else { return }
+        animator.play(.roar)
+        sound.playClick()
+        orb.start(script)
+    }
+
+    /// A new drag starts from wherever the in-flight pet is. The position is saved only when a flight lands.
+    func freezeFlight() {
+        if let point = flight.current {
+            petWindow.setFrameOrigin(point)
+        }
+        if flight.isFlying {
+            flight.cancel()
+            animator.endTravel()
+        }
+    }
+
+    func fly(to proposed: NSPoint) {
+        let from = petWindow.frame.origin
+        let clamped = ScreenClamp.origin(proposed, size: petWindow.frame.size, screens: screenSpaces())
+        let plan = TravelPlan.make(from: from, to: clamped, reducedMotion: prefersReducedMotion())
+        if plan.duration > 0 { animator.beginTravel(plan.direction) }
+        flight.start(plan)
+    }
+
+    private func wireMotion() {
+        flight.onSample = { [weak self] point, landed in
+            guard let self else { return }
+            self.petWindow.setFrameOrigin(point)
+            if landed {
+                self.animator.endTravel()
+                self.petWindow.savePosition()
+                self.layoutBubbles()
+            }
+        }
+        orb.onBeat = { [weak self] beat in self?.showOrb(beat) }
+        orb.onReveal = { [weak self] in
+            // The usage panel joins full-screen Spaces. Leave it closed while the pet is covered.
+            guard let self, !self.isPetOffScreen else { return }
+            self.openPanel()
+        }
+        orb.onFinish = { [weak self] in
+            self?.clickGuard.finish()
+            self?.hideOrb()
+        }
+    }
+
+    private func showOrb(_ beat: OrbBeat) {
+        let host = petWindow.spriteView
+        if orbLayer.superlayer == nil, let layer = host.layer {
+            orbLayer.frame = host.bounds
+            orbLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+            layer.addSublayer(orbLayer)
+        }
+        orbLayer.contents = EnergyOrb.image(for: beat)
+        orbLayer.isHidden = false
+    }
+
+    private func hideOrb() {
+        orbLayer.isHidden = true
+        orbLayer.contents = nil
     }
 
     func toggleMute() {

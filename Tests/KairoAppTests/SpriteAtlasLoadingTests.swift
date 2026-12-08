@@ -69,17 +69,25 @@ import UniformTypeIdentifiers
         #expect(pet.spriteStatus.state == .loading)
         #expect(pet.animator.currentFrame?.image === builtIn)
 
-        // The main actor keeps running while the read hangs: a main-actor task still ticks.
-        let ticks = TickCounter()
+        // The main actor keeps running while the read hangs. Count gaps between wakes, not a fixed
+        // number of ticks: other @MainActor suites share this actor and can miss a 300 ms quota.
+        let gaps = GapList()
         let probe = Task { @MainActor in
+            var last = ContinuousClock().now
             while !Task.isCancelled {
-                ticks.value += 1
                 try? await Task.sleep(for: .milliseconds(20))
+                if Task.isCancelled { break }
+                let now = ContinuousClock().now
+                gaps.add(last.duration(to: now))
+                last = now
             }
         }
-        try await Task.sleep(for: .milliseconds(300))
+        let deadline = ContinuousClock().now.advanced(by: .seconds(2))
+        while gaps.count < 3 && ContinuousClock().now < deadline {
+            try await Task.sleep(for: .milliseconds(40))
+        }
         probe.cancel()
-        #expect(ticks.value >= 5)
+        #expect(gaps.count >= 3)
         #expect(entered.isSet)  // the reader really started and is blocked
 
         let t1 = clock.now
@@ -173,7 +181,11 @@ import UniformTypeIdentifiers
 
 }
 
-@MainActor private final class TickCounter { var value = 0 }
+@MainActor private final class GapList {
+    private(set) var gaps: [Duration] = []
+    var count: Int { gaps.count }
+    func add(_ gap: Duration) { gaps.append(gap) }
+}
 
 private final class Flag: @unchecked Sendable {
     private let lock = NSLock()

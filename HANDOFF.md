@@ -1346,3 +1346,45 @@ Exercised on macOS by hand: nothing. No clicks on tabs, hover, the account switc
 - `Requests` is never shown: CodexBar's cost JSON has no request count.
 - Grok's AppIcon.icns and menu-bar template are still not wired in (no request).
 - v0.2 is not tagged (not requested); the installed app reports 0.2.0 via `KAIRO_VERSION`.
+
+## Grok (t2y): Rayquaza drag flight and click orb, 2026-12-08
+
+Sunny's animation brief. Coordinated with Bunny (t2w) and Artu 1 (t2v) before editing. Artu relayed Sunny's later decision that the pet stays fully hidden over a full-screen video, so there is no alert fly-in. Bunny's uncommitted full-screen hide is left in place. `FullScreenCover.swift` was not edited. The resting `collectionBehavior` lines in `PetWindow.swift`, `Bubble.swift`, and `PomodoroBadge.swift` still have no `.fullScreenAuxiliary`.
+
+### Built
+- A drag draws an original landing ring and leaves the pet where the drag started. It then flies to the drop. The position is saved when it lands. A second drag starts again from the in-flight point. Reduced motion jumps to the drop and still saves.
+- A click plays the roar animation once and an original teal-and-copper orb (`EnergyOrb.swift`). The usage panel opens when the orb flares, at 0.22 s. Closing an open panel does not roar. A second click while the orb is running is ignored. Mute and `alertSound: none` are honored. `playClick` does not use the 3 s alert cooldown, and it does not play a cry.
+- Optional atlas keys `left` and `right`. If only one is present, the other facing is mirrored. If neither is present, flight keeps the current frame and the built-in dragon still loads. A present but invalid key fails the atlas, same as a bad required state.
+- Flight is not a new `PetAnimState`. Pause still only records. A covered usage alert still does not show the pet.
+
+### Files
+- New: `Sources/KairoApp/UI/PetChoreography.swift`, `Sources/KairoApp/UI/EnergyOrb.swift`, `Tests/KairoAppTests/RayquazaAnimTests.swift`.
+- Edited: `SpriteAtlas.swift`, `SpriteAnimator.swift`, `SoundPlayer.swift`, `PetWindow.swift` (mouse path only), `PetController.swift` (click, flight, move frames), `Tests/KairoAppTests/SpriteAtlasLoadingTests.swift` (the `loaded` case now carries `moves`).
+- Not in the repo: `~/Library/Application Support/Kairo/sprite-atlas.json` gained `"left": {"row": 3, "frames": [0, 1, 2, 3]}`. `right` is omitted so the loader mirrors it. Row 3 is the short pose that reaches to one side. Retarget that row if the flight looks wrong. The sheet and the cry stay out of the repo.
+- Not edited: `docs/perf-report.md`. Not installed. Not pushed.
+
+### Tests
+`swift test --filter` of FinalReviewUITests, Phase3IdleStateMachineTests, ProviderCardTests, Phase25UsagePanelWindowTests, FullScreenHideTests, SpriteAtlasLoadingTests, RayquazaAnimTests, and FlightAndOrbScriptTests: **39 tests passed**, including 12 new animation tests. The core suite was not re-run.
+
+### Exercised by hand
+Debug `.build/debug/KairoApp` with `KAIRO_HOME=/tmp/kairo-anim-hand` (a copy of the atlas json, not the installed app's data). The log line was `Kairo UI: sprites: sprite atlas Rayquaza`, so the new left row loaded instead of failing the atlas. Reduce Motion is off (`reduceMotion` = 0). That process was quit, and the one `codexbar` child it spawned was stopped. The installed app was left running. The cursor was not moved, and a full-screen video was not opened. Drag, repeat drag, reduced motion, the click orb, and a covered alert were exercised by the tests.
+
+## Grok (t2y): holding the window files, 2026-12-08
+
+Artu 1 asked me to wait on `PetController.swift`, `PetWindow.swift`, `Bubble.swift`, and `PomodoroBadge.swift` while Bunny finishes the full-screen hide. Those four files are back to commit `3a3cae4`. I will not edit them until Artu says Bunny's gate is clear.
+
+The flight math, the orb, optional `left`/`right` rows, and `playClick` stay in `PetChoreography.swift`, `EnergyOrb.swift`, `SpriteAtlas.swift`, `SpriteAnimator.swift`, and `SoundPlayer.swift`. Move rows are stashed by the loader so the committed `PetController` does not need a new argument. The full-screen alert fly-in is not in. Artu is confirming it with Sunny.
+
+`swift test --build-path /tmp/kairo-grok-build --filter` of FlightAndOrbScriptTests, RayquazaAnimTests, SpriteAtlasLoadingTests, and FullScreenHideTests: 25 tests passed. Drag and click are not wired into the pet window yet, so those gestures were not exercised on the live pet.
+
+## Grok (t2y): fully hidden in full screen, 2026-12-08
+
+Sunny decided the pet is fully hidden in full screen. The full-screen alert visit is dropped. I will never add `.fullScreenAuxiliary` to the pet or the bubble, not even briefly. Alerts that arrive during full screen wait until full screen ends. Drag-flight and the click orb stay in scope and are still not wired into the window. I am still off `PetController.swift`, `PetWindow.swift`, `Bubble.swift`, and `PomodoroBadge.swift` until Artu says Bunny has committed. Those four files still match `3a3cae4`.
+
+## Grok (t2y): drag flight and click orb restored, 2026-12-08
+
+Artu cleared the gate on `3a3cae4`. Drag-flight and the click orb are back in `PetController.swift` and `PetWindow.swift`.
+
+The pet stays fully hidden in full screen. No alert visit, and no `.fullScreenAuxiliary` on the pet, the bubble, the badge, or the landing ring. `orderOutPet()` / `orderInPet()` and `heldWhileCovered` are unchanged. A cover that starts before the orb flares does not open the usage panel. The atlas timeout test waits for main-actor gaps instead of five ticks in 300 ms.
+
+`swift test --build-path /tmp/kairo-grok-build`: 193 KairoCore tests and 41 KairoApp tests passed. The cursor was not moved, and a full-screen video was not opened. Not installed. Not pushed.

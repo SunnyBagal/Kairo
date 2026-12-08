@@ -21,7 +21,9 @@ struct SpriteAtlas: Decodable {
         case invalidAnimation(String)
     }
 
-    static func load(from descriptor: URL) throws -> (name: String, frames: [PetAnimState: [SpriteFrame]]) {
+    /// `left` and `right` are optional move rows. A missing key is fine. A present key that does not
+    /// slice to opaque frames fails the atlas, same as a required state, so the built-in dragon stays.
+    static func load(from descriptor: URL) throws -> (name: String, frames: [PetAnimState: [SpriteFrame]], moves: [String: [SpriteFrame]]) {
         let atlas = try JSONDecoder().decode(Self.self, from: Data(contentsOf: descriptor))
         let name = atlas.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 64, !atlas.image.isEmpty,
@@ -60,7 +62,24 @@ struct SpriteAtlas: Decodable {
                 return frame
             }
         }
-        return (name, frames)
+        var moves: [String: [SpriteFrame]] = [:]
+        for key in ["left", "right"] {
+            guard let animation = atlas.animations[key] else { continue }
+            guard (0..<atlas.rows).contains(animation.row), (1...64).contains(animation.frames.count) else {
+                throw LoadError.invalidAnimation(key)
+            }
+            moves[key] = try animation.frames.map { column in
+                guard (0..<atlas.columns).contains(column),
+                      let crop = image.cropping(to: CGRect(x: column * cellWidth, y: animation.row * cellHeight,
+                                                           width: cellWidth, height: cellHeight)) else {
+                    throw LoadError.invalidAnimation(key)
+                }
+                let frame = SpriteFrame(image: crop)
+                guard frame.opaqueUnitBounds != nil else { throw LoadError.invalidAnimation(key) }
+                return frame
+            }
+        }
+        return (name, frames, moves)
     }
 }
 
@@ -130,6 +149,8 @@ enum SpriteAtlasLoader {
         guard FileManager.default.fileExists(atPath: descriptor.path) else { return .notConfigured }
         do {
             let atlas = try SpriteAtlas.load(from: descriptor)
+            // Move rows ride along here so PetController can keep calling atlas(name:frames:).
+            SpriteLibrary.storeMoves(name: atlas.name, moves: atlas.moves)
             return .loaded(name: atlas.name, frames: atlas.frames)
         } catch {
             return .failed(reason(error, descriptor: descriptor))
