@@ -1397,6 +1397,7 @@ Sunny asked for both directly. Paths edited: `Sources/KairoApp/UI/MenuBar.swift`
 - **Roar:** `~/Library/Application Support/Kairo/skins/rayquaza/roar.wav` was cut in half twice at Sunny's request: it is now 0.375 s, ending in a 25 ms fade-out. The same folder keeps `roar.full.wav` (1.5 s) and `roar.half.wav` (0.75 s). Not in the repo.
 - **Tests:** `swift test`: 193 KairoCore and 64 KairoApp tests passed (7 new).
 - **Installed:** `scripts/install-app` ran (2026-12-09, version 0.1.2 build 26). It built from the working tree, so the installed app also includes Grok's uncommitted animation work. Not committed, not pushed.
+- **App icon: the kraken (wired and installed).** Sunny supplied a reference image (a black kraken on yellow) and asked for it as the logo. It is traced into vectors by `scripts/art/trace_silhouette.py` → `scripts/art/icons/kraken-outline.json`. `scripts/art/make_kraken_icon.py` then writes `icons/kraken.svg`, `icons/kairo-kraken-icon.svg`, `icons/kairo-kraken-icon.png` and `icons/Kairo.icns`. `scripts/make-app` now copies `Kairo.icns` into `Contents/Resources` and sets `CFBundleIconFile` to `Kairo`; nothing set an app icon before. The About panel (`MenuBar.swift`) uses that icon and falls back to the dragon frame in a bare `.build` run. The source image is not in the repo, which is public, and its licence is unknown. Reinstalled with `scripts/install-app`. `swift test` passed: 193 core and 64 app tests. See `scripts/art/README.md`, "App icon (kraken)".
 
 ## Antigravity (t2p): idle awake CPU under 0.5% budget, 2026-12-09
 
