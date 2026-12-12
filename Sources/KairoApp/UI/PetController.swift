@@ -459,8 +459,35 @@ final class PetController {
     /// Clicking the badge. The app stops the timer in PetCore and then calls updatePomodoro(nil).
     var onPomodoroStop: (() -> Void)? {
         get { pomodoro.onStop }
-        set { pomodoro.onStop = newValue }
+        set {
+            pomodoro.onStop = newValue
+            panelModel.onPomodoroStop = newValue  // v0.2.3: the Pomodoro tab's Stop button
+        }
     }
+
+    /// v0.2.3: the Pomodoro tab's Start button (focus and break minutes the user picked).
+    var onPomodoroStart: ((Int, Int) -> Void)? {
+        get { panelModel.onPomodoroStart }
+        set { panelModel.onPomodoroStart = newValue }
+    }
+
+    /// v0.2.3: the timer as the Pomodoro tab shows it (nil = stopped). The badge keeps using `updatePomodoro`.
+    func updatePomodoroPanel(_ status: PomodoroStatus?) {
+        let st = status?.running == true ? status : nil
+        guard panelModel.pomodoroStatus != st else { return }
+        panelModel.pomodoroStatus = st
+        if panelWindow.isVisible && panelModel.selectedTab == "pomodoro" { refitPanelSoon() }
+    }
+
+    /// v0.2.3: the focus log (the Pomodoro tab's chart and list).
+    func updatePomodoroLog(_ sessions: [PomodoroSession]) {
+        guard panelModel.pomodoroSessions != sessions else { return }
+        panelModel.pomodoroSessions = sessions
+        if panelWindow.isVisible && panelModel.selectedTab == "pomodoro" { refitPanelSoon() }
+    }
+
+    /// config.json pomodoro lengths, the tab's starting values until the user picks their own.
+    func setPomodoroDefaults(work: Int, rest: Int) { panelModel.setPomodoroDefaults(work: work, rest: rest) }
 
     /// Next calendar event within 12 h for the panel's top line, or nil to hide it.
     func updateNextEvent(_ event: PetCalendarUIEvent?) {

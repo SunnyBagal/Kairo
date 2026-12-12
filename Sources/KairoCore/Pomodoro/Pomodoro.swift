@@ -87,8 +87,16 @@ public enum Pomodoro {
     /// Rolls the timer forward to `now`. Each phase end inside the grace window gives one event; older ends (app was
     /// down) roll forward silently. Work and break alternate until stopped.
     public static func advance(_ state: PomodoroState?, now: Date) -> (PomodoroState?, [PetEvent]) {
-        guard var s = state else { return (nil, []) }
+        let (s, events, _) = advanceLogging(state, now: now)
+        return (s, events)
+    }
+
+    /// `advance`, plus the work phases that ended inside the grace window (the ones the user was there for),
+    /// as completed sessions for the log (v0.2.3). Phases that rolled forward while the app was down are not logged.
+    public static func advanceLogging(_ state: PomodoroState?, now: Date) -> (PomodoroState?, [PetEvent], [PomodoroSession]) {
+        guard var s = state else { return (nil, [], []) }
         var events: [PetEvent] = []
+        var done: [PomodoroSession] = []
         var guardCount = 0
         while now >= s.phaseEndsAt, guardCount < 100_000 {
             guardCount += 1
@@ -97,10 +105,24 @@ public enum Pomodoro {
             if ended == .work { s.completedWork += 1 }
             let late = now.timeIntervalSince(endedAt) > lateGraceSeconds
             if !late { events.append(event(ended: ended, state: s)) }
+            if !late, ended == .work {
+                done.append(PomodoroSession(id: "\(s.sessionId)-\(s.completedWork)", start: endedAt.addingTimeInterval(-TimeInterval(s.workMinutes * 60)),
+                                            end: endedAt, plannedMinutes: s.workMinutes, completed: true))
+            }
             s.phase = ended == .work ? .rest : .work
             s.phaseEndsAt = endedAt.addingTimeInterval(TimeInterval((s.phase == .work ? s.workMinutes : s.breakMinutes) * 60))
         }
-        return (s, events)
+        return (s, events, done)
+    }
+
+    /// The focus block a stop cuts short: a running work phase, from its start to `now`. nil during a break.
+    public static func stoppedWork(_ state: PomodoroState?, now: Date) -> PomodoroSession? {
+        guard let s = state, s.phase == .work else { return nil }
+        let start = s.phaseEndsAt.addingTimeInterval(-TimeInterval(s.workMinutes * 60))
+        let end = min(now, s.phaseEndsAt)
+        guard end.timeIntervalSince(start) >= PomodoroLogStore.minimumStoppedSeconds else { return nil }
+        return PomodoroSession(id: "\(s.sessionId)-\(s.completedWork)-stopped", start: start, end: end,
+                               plannedMinutes: s.workMinutes, completed: false)
     }
 
     /// source cli, priority high (the UI plays the alert sound, Glass), anim alert (never roar).
@@ -137,11 +159,30 @@ public actor PomodoroMonitor {
     private var loopEnabled = false
     private var onEvent: (@Sendable (PetEvent) async -> Void)?
     private var onChange: (@Sendable (PomodoroStatus) async -> Void)?
+    private var onLog: (@Sendable ([PomodoroSession]) async -> Void)?
+    private let logURL: URL
+    /// v0.2.3: finished and stopped focus blocks, oldest first (last `PomodoroLogStore.keepDays` days).
+    public private(set) var sessions: [PomodoroSession]
 
     public init(paths: PetPaths, clock: @escaping @Sendable () -> Date = Date.init) {
         url = paths.pomodoroURL
+        logURL = paths.pomodoroLogURL
         self.clock = clock
         state = (try? Data(contentsOf: url)).flatMap { try? PetJSON.decoder().decode(PomodoroState.self, from: $0) }
+        sessions = PomodoroLogStore.pruned(PomodoroLogStore.load(paths.pomodoroLogURL), now: clock())
+    }
+
+    /// Fires whenever a session is added to the log.
+    public func setOnLog(_ f: @escaping @Sendable ([PomodoroSession]) async -> Void) { onLog = f }
+
+    private func log(_ new: [PomodoroSession]) async {
+        guard !new.isEmpty else { return }
+        let known = Set(sessions.map(\.id))
+        let added = new.filter { !known.contains($0.id) }
+        guard !added.isEmpty else { return }
+        sessions = PomodoroLogStore.pruned(sessions + added, now: clock())
+        PomodoroLogStore.save(sessions, to: logURL)
+        await onLog?(sessions)
     }
 
     public func setOnEvent(_ f: @escaping @Sendable (PetEvent) async -> Void) { onEvent = f }
@@ -158,12 +199,14 @@ public actor PomodoroMonitor {
     }
 
     public func stop() async -> PomodoroStatus {
+        let cut = Pomodoro.stoppedWork(state, now: clock())
         state = nil
         loop?.cancel()
         loop = nil
         try? FileManager.default.removeItem(at: url)
         let st = PomodoroStatus(running: false)
         await onChange?(st)
+        if let cut { await log([cut]) }
         return st
     }
 
@@ -174,12 +217,13 @@ public actor PomodoroMonitor {
     public func tick() async -> [PetEvent] {
         guard state != nil else { return [] }
         let before = state
-        let (next, events) = Pomodoro.advance(state, now: clock())
+        let (next, events, done) = Pomodoro.advanceLogging(state, now: clock())
         state = next
         if state != before {
             save()
             await onChange?(Pomodoro.status(state, now: clock()))
         }
+        await log(done)
         for e in events { await onEvent?(e) }
         return events
     }

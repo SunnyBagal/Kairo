@@ -1388,6 +1388,16 @@ Artu cleared the gate on `3a3cae4`. Drag-flight and the click orb are back in `P
 The pet stays fully hidden in full screen. No alert visit, and no `.fullScreenAuxiliary` on the pet, the bubble, the badge, or the landing ring. `orderOutPet()` / `orderInPet()` and `heldWhileCovered` are unchanged. A cover that starts before the orb flares does not open the usage panel. The atlas timeout test waits for main-actor gaps instead of five ticks in 300 ms.
 
 `swift test --build-path /tmp/kairo-grok-build`: 193 KairoCore tests and 41 KairoApp tests passed. The cursor was not moved, and a full-screen video was not opened. Not installed. Not pushed.
+
+## Claude (Sunny's request): menu bar usage rings and a shorter roar, 2026-12-09
+
+Sunny asked for both directly. Paths edited: `Sources/KairoApp/UI/MenuBar.swift`, `Sources/KairoApp/UI/UsagePanel.swift` (`UsagePanelModel` only), and the new `Tests/KairoAppTests/MenuBarRingsTests.swift`. No edits to `PetController.swift`, `SoundPlayer.swift` or any other file with uncommitted Grok work.
+
+- **Menu bar icon:** two concentric template rings, filled clockwise from 12 o'clock by used %. The outer ring is the 5-hour window and the inner ring the weekly one; a faint track shows the rest. They show the agent whose panel tab was opened last. A tab click or an Overview row both count. The choice is saved in UserDefaults `Kairo.menuBarProvider`. Before any tab is opened, the rings show the first provider tab. On Claude's page, the rings follow the picked account; with none picked, the first account with data. The tooltip and accessibility label say "Kairo · Claude: 5-hour 42%, weekly 18%". The dragon glyph (`MenuBarGlyph`) is removed. The About panel still uses `builtInGlyphFrame`.
+- **Roar:** `~/Library/Application Support/Kairo/skins/rayquaza/roar.wav` was cut in half twice at Sunny's request: it is now 0.375 s, ending in a 25 ms fade-out. The same folder keeps `roar.full.wav` (1.5 s) and `roar.half.wav` (0.75 s). Not in the repo.
+- **Tests:** `swift test`: 193 KairoCore and 64 KairoApp tests passed (7 new).
+- **Installed:** `scripts/install-app` ran (2026-12-09, version 0.1.2 build 26). It built from the working tree, so the installed app also includes Grok's uncommitted animation work. Not committed, not pushed.
+
 ## Antigravity (t2p): idle awake CPU under 0.5% budget, 2026-12-09
 
 Picked up from Bunny (`t2w`) and Artu (`t2v`) handoffs while other agents hold / wait for limit reset. Target: idle awake CPU with panel closed (previously 0.60–0.75% against the 0.5% budget). Not committed, not pushed, and not reinstalled (ad-hoc reinstall would re-prompt Calendar).

@@ -20,7 +20,8 @@ public enum PanelBuilder {
     public static let historyDays = 30
 
     public static func build(readings: [UsageReading], history: [CostSeries], enabled: [String]?,
-                             calendar: CalendarTab?, now: Date, cal: Calendar = .current) -> PanelModel {
+                             calendar: CalendarTab?, pomodoro: PomodoroTab? = nil, now: Date,
+                             cal: Calendar = .current) -> PanelModel {
         let providerIds = order(readings: readings, history: history, enabled: enabled)
         let pages = providerIds.map { p in
             page(provider: p, readings: readings.filter { $0.provider == p }, history: history.filter { $0.provider == p },
@@ -28,9 +29,14 @@ public enum PanelBuilder {
         }
         var tabs = [PanelTab(id: "overview", title: "Overview", badge: "O", symbol: "square.grid.2x2", accent: "#8E8E93")]
         tabs += pages.map { PanelTab(id: $0.provider, title: $0.name, badge: ProviderStyle.badge($0.provider),
-                                     symbol: nil, accent: $0.accent) }
+                                     symbol: ProviderStyle.symbol($0.provider), accent: $0.accent) }
         tabs.append(PanelTab(id: "calendar", title: "Calendar", badge: "Ca", symbol: "calendar", accent: "#E8912D"))
-        return PanelModel(generatedAt: now, tabs: tabs, overview: overview(pages), providers: pages, calendar: calendar)
+        // v0.2.3: the Pomodoro tab, when the caller has the timer and its log (the app does; tests may not).
+        if pomodoro != nil {
+            tabs.append(PanelTab(id: "pomodoro", title: "Pomodoro", badge: "Po", symbol: "timer", accent: PomodoroTab.accent))
+        }
+        return PanelModel(generatedAt: now, tabs: tabs, overview: overview(pages), providers: pages, calendar: calendar,
+                          pomodoro: pomodoro)
     }
 
     // MARK: Order
@@ -327,6 +333,21 @@ public enum ProviderStyle {
         case "grok": "#10A37F"
         case "cursor": "#F54E00"
         default: "#8E8E93"
+        }
+    }
+
+    /// v0.2.3: an original SF Symbol per provider (never a company logo; the user can drop their own logo files in
+    /// `<AppSupport>/logos/`, which the UI prefers). nil falls back to the letter badge.
+    public static func symbol(_ provider: String) -> String? {
+        switch provider {
+        case "claude": "sparkle"
+        case "codex": "chevron.left.forwardslash.chevron.right"
+        case "grok": "bolt.fill"
+        case "antigravity": "balloon.fill"
+        case "cursor": "cursorarrow.rays"
+        case "gemini": "diamond.fill"
+        case "devin": "hammer.fill"
+        default: nil
         }
     }
 
