@@ -1432,3 +1432,9 @@ Picked up from Bunny (`t2w`) and Artu (`t2v`) handoffs while other agents hold /
 - **Fix:** `UI/AllSpaces.swift` (`rejoinAllSpaces()`): clear the flag, `CATransaction.flush()`, set it again. Ordering in again, setting the same value, or clear-and-set without the flush do nothing. `PetController` calls it 0.5 s after the pet comes back (earlier can be ignored), and after a Space change if the pet was left behind (`FullScreenCoverWatcher.onSpaceChange`).
 - **Tests:** `AllSpacesTests.swift` reads real Space membership from the window server and fails without the fix. It forces the stuck state on a test window; it does not go full screen or switch Spaces. Skipped with fewer than two desktops.
 - **Installed** with `scripts/install-app` (2026-12-12, 0.1.2 build 27, from the working tree). An older copy is still in `/Applications`. **Not checked by hand:** a real full-screen round trip. Not committed.
+
+## Claude (Sunny's request): flight body jumped at take-off, 2026-12-12
+
+- **Cause:** in `PetStage` the trail layers came from `spriteLayer()` (implicit animations off) but the body was a plain `CALayer()`. Every flight sample started a 0.25 s glide from the body's place in the previous effect, so it jumped at take-off and lagged its trail. Measured in a screen recording.
+- **Fix:** the body is a `spriteLayer()` too, and that also turns off the shadow colour, radius and offset animations. The roar and the landing use explicit animations and are unchanged.
+- **Test:** `PetStageTests.theBodyFollowsTheFlightPathExactlyAfterAnotherEffect` checks the drawn position after a roar and after a landing; it fails without the fix. Installed 2026-12-12 with `scripts/install-app`; the flight was not watched by hand. Not committed.

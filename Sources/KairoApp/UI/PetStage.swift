@@ -123,7 +123,7 @@ final class PetStage {
 
     let panel = StagePanel()
     private(set) var mode: Mode = .idle
-    private let sprite = CALayer()
+    private let sprite = PetStage.spriteLayer()  // no implicit animations: each flight sample shows at once
     private var ghosts: [CALayer] = []
     private var history: [FlightPose] = []
     private var effects: [CALayer] = []
@@ -138,6 +138,13 @@ final class PetStage {
     var isActive: Bool { mode != .idle }
     var trailOpacities: [Float] { ghosts.map(\.opacity) }
     var spriteTransform: CATransform3D { sprite.transform }
+    /// Animations running on the body (tests: none in flight, each sample must show at once).
+    var spriteAnimationKeys: [String] { sprite.animationKeys() ?? [] }
+    /// Where the body is drawn right now, in screen coordinates (its centre while flying).
+    var drawnSpriteCenter: CGPoint {
+        let p = (sprite.presentation() ?? sprite).position
+        return CGPoint(x: p.x + panel.frame.minX, y: p.y + panel.frame.minY)
+    }
 
     init() {
         for i in 0..<Self.trailCount {
@@ -154,7 +161,8 @@ final class PetStage {
         l.magnificationFilter = .nearest
         l.minificationFilter = .nearest
         l.actions = ["contents": NSNull(), "position": NSNull(), "bounds": NSNull(), "transform": NSNull(),
-                     "opacity": NSNull(), "hidden": NSNull(), "anchorPoint": NSNull(), "shadowOpacity": NSNull()]
+                     "opacity": NSNull(), "hidden": NSNull(), "anchorPoint": NSNull(), "shadowOpacity": NSNull(),
+                     "shadowColor": NSNull(), "shadowRadius": NSNull(), "shadowOffset": NSNull()]
         return l
     }
 
