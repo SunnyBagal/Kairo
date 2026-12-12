@@ -190,13 +190,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 return WireAck(ok: true, op: .pomodoro, pomodoro: st)
             case .calendar:
-                return WireAck(ok: true, op: .calendar, calendar: await calendar.status())
+                // v0.2.3: never event titles or times over the socket (see CalendarStatus.redactedForSocket).
+                return WireAck(ok: true, op: .calendar, calendar: await calendar.status().redactedForSocket())
             case .panel:
-                // v1.8: the same model the panel renders (titles of calendar events included; local socket only).
+                // v1.8: the same model the panel renders. v0.2.3: without calendar events (titles, times), which
+                // must not leave the app through the socket; the panel itself still shows them.
                 let cfg = PetConfig.load(paths: paths, createIfMissing: false).0
                 let model = PanelBuilder.build(readings: await monitor.readings, history: await costMonitor.series,
-                                               enabled: cfg.enabledProviders.map(\.id), calendar: await calendar.calendarTab(),
-                                               now: Date())
+                                               enabled: cfg.enabledProviders.map(\.id),
+                                               calendar: await calendar.calendarTab()?.redactedForSocket(), now: Date())
                 return WireAck(ok: true, op: .panel, panel: model)
             case .stats:
                 return WireAck(ok: true, op: .stats,

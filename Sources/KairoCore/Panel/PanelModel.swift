@@ -184,6 +184,28 @@ public struct CalendarTab: Codable, Sendable, Equatable {
     public var today: [CalendarItem]
     /// Next 7 days after today, grouped by day (days without events are left out).
     public var nextDays: [CalendarDay]
+    /// true on socket replies, where the events were removed (see `redactedForSocket`).
+    public var eventsRedacted: Bool? = nil
+
+    /// v0.2.3: the tab without any event (no titles, times or per-day items), for the local socket. The month
+    /// grid keeps its dates. Same reason as `CalendarStatus.redactedForSocket`.
+    public func redactedForSocket() -> CalendarTab {
+        var t = self
+        t.today = []
+        t.nextDays = []
+        if var grid = t.month {
+            grid.weeks = grid.weeks.map { week in
+                week.map { day in
+                    guard var d = day else { return nil }
+                    d.items = []
+                    return d
+                }
+            }
+            t.month = grid
+        }
+        t.eventsRedacted = true
+        return t
+    }
 }
 
 public struct MonthGrid: Codable, Sendable, Equatable {

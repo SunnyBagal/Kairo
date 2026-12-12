@@ -249,6 +249,10 @@ case "calendar":
             let f = DateFormatter()
             f.dateFormat = "HH:mm"
             for e in c.upcoming { print("  \(f.string(from: e.start))  \(e.title)") }
+            if let n = c.upcomingCount, c.upcoming.isEmpty {
+                // v0.2.3: event details stay inside the app; the panel's Calendar tab shows them.
+                print("  \(n) upcoming \(n == 1 ? "event" : "events") (open the panel's Calendar tab to see them)")
+            }
             if c.authorization == .noUsageString { print("  (run Kairo.app, from scripts/install-app, to use the calendar)") }
         }
     } else {

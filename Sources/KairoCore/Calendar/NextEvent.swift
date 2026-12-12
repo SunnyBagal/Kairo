@@ -34,6 +34,18 @@ public struct CalendarStatus: Codable, Sendable, Equatable {
     /// Next non-all-day events in the window, soonest first (at most 5). Titles stay on this Mac (socket only).
     public var upcoming: [CalendarEvent]
     public var lastCheck: Date?
+    /// Set only on socket replies: how many events `upcoming` held before they were removed.
+    public var upcomingCount: Int? = nil
+
+    /// v0.2.3: what the local socket may return. Any process running as the user can talk to the socket, and
+    /// Kairo holds the Calendar permission, so event titles and times never leave the app this way. Otherwise
+    /// an app the user never granted Calendar access could read the calendar through Kairo.
+    public func redactedForSocket() -> CalendarStatus {
+        var c = self
+        c.upcomingCount = upcoming.count
+        c.upcoming = []
+        return c
+    }
 }
 
 /// What the pet shows as "next event" (v1.6): the soonest upcoming non-all-day event.
