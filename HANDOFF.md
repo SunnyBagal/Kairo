@@ -1425,3 +1425,10 @@ Picked up from Bunny (`t2w`) and Artu (`t2v`) handoffs while other agents hold /
 - **Memory:** each cropped atlas frame held its own decoded copy of the whole sheet (16 x 11 MB of Image IO). Cells are now copied out once (`SpriteAtlas.ownedCell`). phys_footprint, 5 fresh launches each: idle 110 -> 40 MB median, after 10 roars 166 -> 43 MB.
 - **Not in this commit:** Claude's (t2g) menu bar rings and kraken icon. The icon's reference image has an unknown licence and the repo is public. Skin art and sounds are in `~/Library/Application Support/Kairo/skins/`, not the repo.
 - **Gotcha:** ad-hoc signing means a new cdhash per build, so Calendar (and ~/Downloads) access is asked for again after every reinstall.
+
+## Claude (Sunny's request): pet stuck on one desktop after full screen, 2026-12-12
+
+- **Cause (from the window server log):** the pet followed every desktop until an app went full screen on its display. Kairo hid the pet, then showed it again when full screen ended, and from then on its windows were on one Space only. `collectionBehavior` still said `.canJoinAllSpaces`.
+- **Fix:** `UI/AllSpaces.swift` (`rejoinAllSpaces()`): clear the flag, `CATransaction.flush()`, set it again. Ordering in again, setting the same value, or clear-and-set without the flush do nothing. `PetController` calls it 0.5 s after the pet comes back (earlier can be ignored), and after a Space change if the pet was left behind (`FullScreenCoverWatcher.onSpaceChange`).
+- **Tests:** `AllSpacesTests.swift` reads real Space membership from the window server and fails without the fix. It forces the stuck state on a test window; it does not go full screen or switch Spaces. Skipped with fewer than two desktops.
+- **Installed** with `scripts/install-app` (2026-12-12, 0.1.2 build 27, from the working tree). An older copy is still in `/Applications`. **Not checked by hand:** a real full-screen round trip. Not committed.

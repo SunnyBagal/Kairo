@@ -29,6 +29,8 @@ final class FullScreenCoverWatcher {
     var probe: @MainActor (CGDirectDisplayID) -> Bool = { FullScreenCoverWatcher.systemProbe($0) }
     /// Called on every change of `isCovered`.
     var onChange: ((Bool) -> Void)?
+    /// Called after every Space change, once the cover state is up to date.
+    var onSpaceChange: (() -> Void)?
 
     private(set) var isCovered = false
     private var timer: Timer?
@@ -78,11 +80,17 @@ final class FullScreenCoverWatcher {
 
     private func addObservers() {
         let ws = NSWorkspace.shared.notificationCenter
-        for name in [NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification] {
-            observers.append((ws, ws.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.check() }
-            }))
-        }
+        observers.append((ws, ws.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil,
+                                             queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.check() }
+        }))
+        observers.append((ws, ws.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil,
+                                             queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.check()
+                self?.onSpaceChange?()
+            }
+        }))
         let nc = NotificationCenter.default
         observers.append((nc, nc.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil,
                                              queue: .main) { [weak self] _ in

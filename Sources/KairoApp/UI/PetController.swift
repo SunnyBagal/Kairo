@@ -130,6 +130,7 @@ final class PetController {
             guard !self.isPetHidden, !self.waitingForSkin else { return }
             covered ? self.orderOutPet() : self.orderInPet()
         }
+        fullScreen.onSpaceChange = { [weak self] in self?.rejoinStrandedWindows() }
 
         let view = petWindow.spriteView
         view.onClick = { [weak self] in self?.handleClick() }
@@ -263,6 +264,29 @@ final class PetController {
         if animator.isSleeping { petWindow.setHoverTracking(false) }
         layoutBubbles()
         if pomodoro.state != nil { layoutPomodoro() }
+        rejoinAllSpacesSoon()
+    }
+
+    /// Every window that belongs on all desktop Spaces.
+    var allSpacesWindows: [NSWindow] { [petWindow, bubbleWindow, pomodoroWindow, stage.panel, panelWindow] }
+
+    private var rejoinTask: Task<Void, Never>?
+
+    /// A full-screen Space may have pinned the windows to one desktop. Waits until the pet is back on screen: the
+    /// window server can ignore a rejoin that comes right with the order-in.
+    private func rejoinAllSpacesSoon() {
+        rejoinTask?.cancel()
+        rejoinTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, let self, !self.isPetOffScreen else { return }
+            for window in self.allSpacesWindows { window.rejoinAllSpaces() }
+        }
+    }
+
+    /// After a Space change the pet must be on the new Space. If it was left behind, put every window back on all.
+    private func rejoinStrandedWindows() {
+        guard !isPetOffScreen, petWindow.isVisible, !petWindow.isOnActiveSpace else { return }
+        for window in allSpacesWindows { window.rejoinAllSpaces() }
     }
 
     /// Events that arrived while a full-screen cover was up; shown as bubbles once it ends (oldest dropped).
