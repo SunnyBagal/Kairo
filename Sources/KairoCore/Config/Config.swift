@@ -226,6 +226,8 @@ public struct PetPaths: Sendable {
     public var logURL: URL { root.appendingPathComponent("logs/kairo.log") }
     public var costURL: URL { root.appendingPathComponent("cost.json") }
     public var pomodoroURL: URL { root.appendingPathComponent("pomodoro.json") }
+    /// v0.2.3: finished and stopped focus blocks (the Pomodoro tab's log and chart).
+    public var pomodoroLogURL: URL { root.appendingPathComponent("pomodoro-log.json") }
     public var calendarURL: URL { root.appendingPathComponent("calendar.json") }
 
     public func ensureDirectory() throws {

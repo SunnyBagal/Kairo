@@ -130,6 +130,7 @@ final class PetController {
             guard !self.isPetHidden, !self.waitingForSkin else { return }
             covered ? self.orderOutPet() : self.orderInPet()
         }
+        fullScreen.onSpaceChange = { [weak self] in self?.rejoinStrandedWindows() }
 
         let view = petWindow.spriteView
         view.onClick = { [weak self] in self?.handleClick() }
@@ -263,6 +264,29 @@ final class PetController {
         if animator.isSleeping { petWindow.setHoverTracking(false) }
         layoutBubbles()
         if pomodoro.state != nil { layoutPomodoro() }
+        rejoinAllSpacesSoon()
+    }
+
+    /// Every window that belongs on all desktop Spaces.
+    var allSpacesWindows: [NSWindow] { [petWindow, bubbleWindow, pomodoroWindow, stage.panel, panelWindow] }
+
+    private var rejoinTask: Task<Void, Never>?
+
+    /// A full-screen Space may have pinned the windows to one desktop. Waits until the pet is back on screen: the
+    /// window server can ignore a rejoin that comes right with the order-in.
+    private func rejoinAllSpacesSoon() {
+        rejoinTask?.cancel()
+        rejoinTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, let self, !self.isPetOffScreen else { return }
+            for window in self.allSpacesWindows { window.rejoinAllSpaces() }
+        }
+    }
+
+    /// After a Space change the pet must be on the new Space. If it was left behind, put every window back on all.
+    private func rejoinStrandedWindows() {
+        guard !isPetOffScreen, petWindow.isVisible, !petWindow.isOnActiveSpace else { return }
+        for window in allSpacesWindows { window.rejoinAllSpaces() }
     }
 
     /// Events that arrived while a full-screen cover was up; shown as bubbles once it ends (oldest dropped).
@@ -435,8 +459,35 @@ final class PetController {
     /// Clicking the badge. The app stops the timer in PetCore and then calls updatePomodoro(nil).
     var onPomodoroStop: (() -> Void)? {
         get { pomodoro.onStop }
-        set { pomodoro.onStop = newValue }
+        set {
+            pomodoro.onStop = newValue
+            panelModel.onPomodoroStop = newValue  // v0.2.3: the Pomodoro tab's Stop button
+        }
     }
+
+    /// v0.2.3: the Pomodoro tab's Start button (focus and break minutes the user picked).
+    var onPomodoroStart: ((Int, Int) -> Void)? {
+        get { panelModel.onPomodoroStart }
+        set { panelModel.onPomodoroStart = newValue }
+    }
+
+    /// v0.2.3: the timer as the Pomodoro tab shows it (nil = stopped). The badge keeps using `updatePomodoro`.
+    func updatePomodoroPanel(_ status: PomodoroStatus?) {
+        let st = status?.running == true ? status : nil
+        guard panelModel.pomodoroStatus != st else { return }
+        panelModel.pomodoroStatus = st
+        if panelWindow.isVisible && panelModel.selectedTab == "pomodoro" { refitPanelSoon() }
+    }
+
+    /// v0.2.3: the focus log (the Pomodoro tab's chart and list).
+    func updatePomodoroLog(_ sessions: [PomodoroSession]) {
+        guard panelModel.pomodoroSessions != sessions else { return }
+        panelModel.pomodoroSessions = sessions
+        if panelWindow.isVisible && panelModel.selectedTab == "pomodoro" { refitPanelSoon() }
+    }
+
+    /// config.json pomodoro lengths, the tab's starting values until the user picks their own.
+    func setPomodoroDefaults(work: Int, rest: Int) { panelModel.setPomodoroDefaults(work: work, rest: rest) }
 
     /// Next calendar event within 12 h for the panel's top line, or nil to hide it.
     func updateNextEvent(_ event: PetCalendarUIEvent?) {

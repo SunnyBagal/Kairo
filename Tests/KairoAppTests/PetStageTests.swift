@@ -97,6 +97,32 @@ import Testing
         #expect(pet.animator.layer.opacity == 1)
     }
 
+    /// Seen in a recording: after a roar or a landing, the body jumped away at take-off and glided behind its trail,
+    /// because Core Animation animated it from its place in the previous effect.
+    @Test func theBodyFollowsTheFlightPathExactlyAfterAnotherEffect() async throws {
+        let pet = makePet("no-glide")
+        defer { stop(pet) }
+        let settle = { try await Task.sleep(for: .milliseconds(50)) }  // lets Core Animation commit
+        pet.petWindow.setFrameOrigin(NSPoint(x: 600, y: 200))
+        pet.bodyRoar()
+        try await settle()
+        pet.stage.finishNow()
+
+        for target in [NSPoint(x: 200, y: 200), NSPoint(x: 600, y: 420)] {  // after a roar, then after a landing
+            pet.fly(to: target)
+            for _ in 0..<12 {
+                try await settle()
+                #expect(pet.stage.spriteAnimationKeys == [])
+                let body = pet.stage.drawnSpriteCenter, window = pet.petWindow.frame
+                #expect(hypot(body.x - window.midX, body.y - window.midY) < 2)
+                pet.flight.advance(by: 1.0 / 60.0)
+            }
+            while pet.flight.isFlying { pet.flight.advance(by: 1.0 / 60.0) }
+            try await settle()
+            pet.stage.finishNow()
+        }
+    }
+
     @Test func grabbingThePetMidFlightCancelsTheStage() {
         let pet = makePet("grab")
         defer { stop(pet) }

@@ -1388,6 +1388,17 @@ Artu cleared the gate on `3a3cae4`. Drag-flight and the click orb are back in `P
 The pet stays fully hidden in full screen. No alert visit, and no `.fullScreenAuxiliary` on the pet, the bubble, the badge, or the landing ring. `orderOutPet()` / `orderInPet()` and `heldWhileCovered` are unchanged. A cover that starts before the orb flares does not open the usage panel. The atlas timeout test waits for main-actor gaps instead of five ticks in 300 ms.
 
 `swift test --build-path /tmp/kairo-grok-build`: 193 KairoCore tests and 41 KairoApp tests passed. The cursor was not moved, and a full-screen video was not opened. Not installed. Not pushed.
+
+## Claude (Sunny's request): menu bar usage rings and a shorter roar, 2026-12-09
+
+Sunny asked for both directly. Paths edited: `Sources/KairoApp/UI/MenuBar.swift`, `Sources/KairoApp/UI/UsagePanel.swift` (`UsagePanelModel` only), and the new `Tests/KairoAppTests/MenuBarRingsTests.swift`. No edits to `PetController.swift`, `SoundPlayer.swift` or any other file with uncommitted Grok work.
+
+- **Menu bar icon:** two concentric template rings, filled clockwise from 12 o'clock by used %. The outer ring is the 5-hour window and the inner ring the weekly one; a faint track shows the rest. They show the agent whose panel tab was opened last. A tab click or an Overview row both count. The choice is saved in UserDefaults `Kairo.menuBarProvider`. Before any tab is opened, the rings show the first provider tab. On Claude's page, the rings follow the picked account; with none picked, the first account with data. The tooltip and accessibility label say "Kairo · Claude: 5-hour 42%, weekly 18%". The dragon glyph (`MenuBarGlyph`) is removed. The About panel still uses `builtInGlyphFrame`.
+- **Roar:** `~/Library/Application Support/Kairo/skins/rayquaza/roar.wav` was cut in half twice at Sunny's request: it is now 0.375 s, ending in a 25 ms fade-out. The same folder keeps `roar.full.wav` (1.5 s) and `roar.half.wav` (0.75 s). Not in the repo.
+- **Tests:** `swift test`: 193 KairoCore and 64 KairoApp tests passed (7 new).
+- **Installed:** `scripts/install-app` ran (2026-12-09, version 0.1.2 build 26). It built from the working tree, so the installed app also includes Grok's uncommitted animation work. Not committed, not pushed.
+- **App icon: the kraken (wired and installed).** Sunny supplied a reference image (a black kraken on yellow) and asked for it as the logo. It is traced into vectors by `scripts/art/trace_silhouette.py` → `scripts/art/icons/kraken-outline.json`. `scripts/art/make_kraken_icon.py` then writes `icons/kraken.svg`, `icons/kairo-kraken-icon.svg`, `icons/kairo-kraken-icon.png` and `icons/Kairo.icns`. `scripts/make-app` now copies `Kairo.icns` into `Contents/Resources` and sets `CFBundleIconFile` to `Kairo`; nothing set an app icon before. The About panel (`MenuBar.swift`) uses that icon and falls back to the dragon frame in a bare `.build` run. The source image is not in the repo, which is public, and its licence is unknown. Reinstalled with `scripts/install-app`. `swift test` passed: 193 core and 64 app tests. See `scripts/art/README.md`, "App icon (kraken)".
+
 ## Antigravity (t2p): idle awake CPU under 0.5% budget, 2026-12-09
 
 Picked up from Bunny (`t2w`) and Artu (`t2v`) handoffs while other agents hold / wait for limit reset. Target: idle awake CPU with panel closed (previously 0.60–0.75% against the 0.5% budget). Not committed, not pushed, and not reinstalled (ad-hoc reinstall would re-prompt Calendar).
@@ -1425,3 +1436,16 @@ Picked up from Bunny (`t2w`) and Artu (`t2v`) handoffs while other agents hold /
 - **Memory:** each cropped atlas frame held its own decoded copy of the whole sheet (16 x 11 MB of Image IO). Cells are now copied out once (`SpriteAtlas.ownedCell`). phys_footprint, 5 fresh launches each: idle 110 -> 40 MB median, after 10 roars 166 -> 43 MB.
 - **Not in this commit:** Claude's (t2g) menu bar rings and kraken icon. The icon's reference image has an unknown licence and the repo is public. Skin art and sounds are in `~/Library/Application Support/Kairo/skins/`, not the repo.
 - **Gotcha:** ad-hoc signing means a new cdhash per build, so Calendar (and ~/Downloads) access is asked for again after every reinstall.
+
+## Claude (Sunny's request): pet stuck on one desktop after full screen, 2026-12-12
+
+- **Cause (from the window server log):** the pet followed every desktop until an app went full screen on its display. Kairo hid the pet, then showed it again when full screen ended, and from then on its windows were on one Space only. `collectionBehavior` still said `.canJoinAllSpaces`.
+- **Fix:** `UI/AllSpaces.swift` (`rejoinAllSpaces()`): clear the flag, `CATransaction.flush()`, set it again. Ordering in again, setting the same value, or clear-and-set without the flush do nothing. `PetController` calls it 0.5 s after the pet comes back (earlier can be ignored), and after a Space change if the pet was left behind (`FullScreenCoverWatcher.onSpaceChange`).
+- **Tests:** `AllSpacesTests.swift` reads real Space membership from the window server and fails without the fix. It forces the stuck state on a test window; it does not go full screen or switch Spaces. Skipped with fewer than two desktops.
+- **Installed** with `scripts/install-app` (2026-12-12, 0.1.2 build 27, from the working tree). An older copy is still in `/Applications`. **Not checked by hand:** a real full-screen round trip. Not committed.
+
+## Claude (Sunny's request): flight body jumped at take-off, 2026-12-12
+
+- **Cause:** in `PetStage` the trail layers came from `spriteLayer()` (implicit animations off) but the body was a plain `CALayer()`. Every flight sample started a 0.25 s glide from the body's place in the previous effect, so it jumped at take-off and lagged its trail. Measured in a screen recording.
+- **Fix:** the body is a `spriteLayer()` too, and that also turns off the shadow colour, radius and offset animations. The roar and the landing use explicit animations and are unchanged.
+- **Test:** `PetStageTests.theBodyFollowsTheFlightPathExactlyAfterAnotherEffect` checks the drawn position after a roar and after a landing; it fails without the fix. Installed 2026-12-12 with `scripts/install-app`; the flight was not watched by hand. Not committed.

@@ -44,6 +44,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ui.setSounds(volume: config.sounds.volume, clips: config.sounds.clips)
         ui.setEnabledProviders(config.enabledProviders.map(\.id))
         ui.setIdleMinutes(Double(config.idle.minutes))
+        ui.setPomodoroDefaults(work: config.pomodoro.work, rest: config.pomodoro.rest)
         monitor = UsageMonitor(paths: paths, expected: UsageMonitor.claudeDirAccounts)
         costMonitor = CostMonitor(paths: paths)
         pomodoro = PomodoroMonitor(paths: paths)
@@ -101,10 +102,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await pomodoro.setOnChange { st in
                 await MainActor.run {
                     if st.running { ui.updatePomodoro(core: st) } else { ui.updatePomodoro(core: nil as PomodoroStatus?) }
+                    ui.updatePomodoroPanel(st)
                 }
             }
+            await pomodoro.setOnLog { sessions in await MainActor.run { ui.updatePomodoroLog(sessions) } }
             let resumed = await pomodoro.status()  // a timer saved before a restart
-            await MainActor.run { if resumed.running { ui.updatePomodoro(core: resumed) } }
+            let log = await pomodoro.sessions
+            await MainActor.run {
+                if resumed.running { ui.updatePomodoro(core: resumed) }
+                ui.updatePomodoroPanel(resumed)
+                ui.updatePomodoroLog(log)
+            }
             await pomodoro.startLoop()
             await calendar.setOnEvent { e in _ = await MainActor.run { bus.post(e) } }
             await calendar.setOnNext { next in
@@ -116,6 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             await calendar.start()
         }
         ui.onPomodoroStop = { Task { _ = await pomodoro.stop() } }
+        ui.onPomodoroStart = { work, rest in Task { _ = await pomodoro.start(work: work, rest: rest) } }
 
         // Manual refresh from the panel.
         let monitor = self.monitor!
@@ -181,13 +190,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 return WireAck(ok: true, op: .pomodoro, pomodoro: st)
             case .calendar:
-                return WireAck(ok: true, op: .calendar, calendar: await calendar.status())
+                // v0.2.3: never event titles or times over the socket (see CalendarStatus.redactedForSocket).
+                return WireAck(ok: true, op: .calendar, calendar: await calendar.status().redactedForSocket())
             case .panel:
-                // v1.8: the same model the panel renders (titles of calendar events included; local socket only).
+                // v1.8: the same model the panel renders. v0.2.3: without calendar events (titles, times), which
+                // must not leave the app through the socket; the panel itself still shows them.
                 let cfg = PetConfig.load(paths: paths, createIfMissing: false).0
                 let model = PanelBuilder.build(readings: await monitor.readings, history: await costMonitor.series,
-                                               enabled: cfg.enabledProviders.map(\.id), calendar: await calendar.calendarTab(),
-                                               now: Date())
+                                               enabled: cfg.enabledProviders.map(\.id),
+                                               calendar: await calendar.calendarTab()?.redactedForSocket(), now: Date())
                 return WireAck(ok: true, op: .panel, panel: model)
             case .stats:
                 return WireAck(ok: true, op: .stats,

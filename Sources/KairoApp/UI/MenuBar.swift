@@ -2,6 +2,7 @@
 // Launch at Login, About Kairo, Quit. The app stays reachable (and quittable) while the pet is hidden.
 import AppKit
 import KairoCore
+import Observation
 
 /// Launch at login is owned by the app (SMAppService.mainApp, Artu 1); the menu only reads and toggles it.
 struct LoginItemHooks {
@@ -11,56 +12,80 @@ struct LoginItemHooks {
     var unavailableReason: () -> String? = { nil }
 }
 
-/// A monochrome template glyph made from the built-in original dragon (never a company logo, never the
-/// personal skin): the first idle frame, cropped to its drawn pixels, scaled with nearest-neighbour,
-/// every opaque pixel painted black so macOS tints it for light and dark menu bars.
-enum MenuBarGlyph {
-    static let pointHeight: CGFloat = 16
+/// What the menu bar rings show: one agent's 5-hour and weekly used %, for the account its panel page shows.
+struct MenuBarGauge: Equatable {
+    var provider: String
+    /// The tab title ("Claude", "Codex").
+    var name: String
+    var fiveHour: Double?
+    var weekly: Double?
 
-    static func make(from frame: CGImage?) -> NSImage {
-        let size = NSSize(width: 22, height: pointHeight)
+    /// The last provider tab the user opened, else the first provider tab. On a page with several accounts
+    /// (Claude Personal / Work), the account picked on that page; with none picked, the first one with data.
+    static func pick(from panel: PanelModel, provider: String?, accountIndex: [String: Int]) -> MenuBarGauge? {
+        let tabs = panel.tabs.filter { !UsagePanelModel.nonProviderTabs.contains($0.id) }
+        guard let tab = tabs.first(where: { $0.id == provider }) ?? tabs.first else { return nil }
+        let rows = panel.overview.filter { $0.tab == tab.id }
+        var row = rows.first { $0.fiveHourPercent != nil || $0.weeklyPercent != nil } ?? rows.first
+        if let i = accountIndex[tab.id], let page = panel.providers.first(where: { $0.provider == tab.id }),
+           page.accounts.indices.contains(i), let picked = rows.first(where: { $0.accountKey == page.accounts[i].id }) {
+            row = picked
+        }
+        return MenuBarGauge(provider: tab.id, name: tab.title, fiveHour: row?.fiveHourPercent, weekly: row?.weeklyPercent)
+    }
+
+    /// "Claude: 5-hour 42%, weekly 18%".
+    var summary: String {
+        "\(name): 5-hour \(UsageFormat.percent(fiveHour)), weekly \(UsageFormat.percent(weekly))"
+    }
+}
+
+/// The menu bar icon: two concentric rings, filled clockwise from 12 o'clock by used %. Outer ring = the
+/// 5-hour window, inner ring = the weekly window. A faint full track shows the empty part (and is all that
+/// shows without a value). A template image, so macOS tints it for light and dark menu bars.
+enum UsageRingsGlyph {
+    static let size = NSSize(width: 18, height: 18)
+    static let lineWidth: CGFloat = 2.2
+    static let outerRadius: CGFloat = 7.6
+    static let innerRadius: CGFloat = 4.0
+    static let trackAlpha: CGFloat = 0.28
+
+    static func make(fiveHour: Double?, weekly: Double?) -> NSImage {
         let image = NSImage(size: size, flipped: false) { rect in
-            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            guard let src = frame, let cropped = cropToOpaque(src) else {
-                // Fallback: a plain rounded blob (still our own shape).
-                NSColor.black.setFill()
-                NSBezierPath(ovalIn: rect.insetBy(dx: 3, dy: 2)).fill()
-                return true
-            }
-            let w = CGFloat(cropped.width), h = CGFloat(cropped.height)
-            let s = min(rect.width / w, rect.height / h)
-            let dst = CGRect(x: rect.midX - w * s / 2, y: rect.midY - h * s / 2, width: w * s, height: h * s)
-            ctx.interpolationQuality = .none
-            ctx.draw(cropped, in: dst)
-            ctx.setBlendMode(.sourceIn)  // keep the dragon's alpha, paint it solid black
-            ctx.setFillColor(NSColor.black.cgColor)
-            ctx.fill(dst)
+            let center = NSPoint(x: rect.midX, y: rect.midY)
+            ring(center: center, radius: outerRadius, fraction: fraction(fiveHour))
+            ring(center: center, radius: innerRadius, fraction: fraction(weekly))
             return true
         }
         image.isTemplate = true
-        image.accessibilityDescription = "Kairo"
+        image.accessibilityDescription = "Kairo usage"
         return image
     }
 
-    /// Crops to the bounding box of pixels with alpha > 40.
-    static func cropToOpaque(_ img: CGImage) -> CGImage? {
-        let w = img.width, h = img.height
-        var alpha = [UInt8](repeating: 0, count: w * h)
-        let ok = alpha.withUnsafeMutableBytes { buf -> Bool in
-            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
-                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue)
-            else { return false }
-            ctx.draw(img, in: CGRect(x: 0, y: 0, width: w, height: h))
-            return true
+    /// Used % as 0...1; nil without a value.
+    static func fraction(_ percent: Double?) -> Double? {
+        guard let percent, percent.isFinite else { return nil }
+        return min(1, max(0, percent / 100))
+    }
+
+    private static func ring(center: NSPoint, radius: CGFloat, fraction: Double?) {
+        let track = NSBezierPath()
+        track.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
+        track.lineWidth = lineWidth
+        NSColor.black.withAlphaComponent(trackAlpha).setStroke()
+        track.stroke()
+        guard let fraction, fraction > 0 else { return }
+        let arc = NSBezierPath()
+        if fraction >= 1 {
+            arc.appendArc(withCenter: center, radius: radius, startAngle: 0, endAngle: 360)
+        } else {
+            arc.appendArc(withCenter: center, radius: radius, startAngle: 90, endAngle: 90 - 360 * CGFloat(fraction),
+                          clockwise: true)
+            arc.lineCapStyle = .round
         }
-        guard ok else { return nil }
-        var minX = w, minY = h, maxX = -1, maxY = -1
-        for y in 0..<h { for x in 0..<w where alpha[y * w + x] > 40 {
-            minX = min(minX, x); maxX = max(maxX, x); minY = min(minY, y); maxY = max(maxY, y)
-        } }
-        guard maxX >= 0 else { return nil }
-        // Rows in the bitmap are top-first, which is also CGImage.cropping's coordinate space.
-        return img.cropping(to: CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1))
+        arc.lineWidth = lineWidth
+        NSColor.black.setStroke()
+        arc.stroke()
     }
 }
 
@@ -68,25 +93,47 @@ enum MenuBarGlyph {
 final class MenuBarController: NSObject, NSMenuDelegate {
     private(set) var statusItem: NSStatusItem?
     private weak var pet: PetController?
-    let glyph: NSImage
+    /// What the rings show now; nil before the first draw.
+    private(set) var gauge: MenuBarGauge?
+    private var drawn = false
 
+    /// `glyphFrame` is no longer drawn (the icon is the usage rings); kept so the caller is unchanged.
     init(pet: PetController, glyphFrame: CGImage?) {
         self.pet = pet
-        glyph = MenuBarGlyph.make(from: glyphFrame)
         super.init()
     }
 
     func install() {
         guard statusItem == nil else { return }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.image = glyph
-        item.button?.toolTip = "Kairo"
-        item.button?.setAccessibilityLabel("Kairo")
         let menu = NSMenu()
         menu.delegate = self
         menu.autoenablesItems = false
         item.menu = menu
         statusItem = item
+        observeUsage()
+    }
+
+    /// Redraws the rings whenever the readings, the enabled providers, the last opened provider tab or the
+    /// picked account change (Observation; re-armed after each change).
+    private func observeUsage() {
+        guard let model = pet?.panelModel else { return }
+        withObservationTracking {
+            let gauge = MenuBarGauge.pick(from: model.model(), provider: model.lastProvider, accountIndex: model.accountIndex)
+            apply(gauge)
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeUsage() }
+        }
+    }
+
+    private func apply(_ new: MenuBarGauge?) {
+        guard !drawn || new != gauge, let button = statusItem?.button else { return }
+        drawn = true
+        gauge = new
+        button.image = UsageRingsGlyph.make(fiveHour: new?.fiveHour, weekly: new?.weekly)
+        let text = new.map { "Kairo · \($0.summary)" } ?? "Kairo"
+        button.toolTip = new == nil ? text : text + "\nOuter ring: 5-hour · inner ring: weekly"
+        button.setAccessibilityLabel(text)
     }
 
     /// Screen rect of the menu bar button, for anchoring the panel when the pet is hidden.
@@ -144,9 +191,16 @@ final class MenuBarController: NSObject, NSMenuDelegate {
 
     func showAbout() {
         NSApp.activate(ignoringOtherApps: true)
-        let icon = NSImage(size: NSSize(width: 128, height: 128))
-        if let frame = pet?.builtInGlyphFrame {
-            icon.addRepresentation(NSBitmapImageRep(cgImage: frame))
+        // The app icon (the kraken, Contents/Resources/Kairo.icns) when Kairo runs as Kairo.app; the built-in
+        // dragon for a bare `.build` binary, which has no icon file.
+        let icon: NSImage
+        if let file = Bundle.main.url(forResource: "Kairo", withExtension: "icns"), let appIcon = NSImage(contentsOf: file) {
+            icon = appIcon
+        } else {
+            icon = NSImage(size: NSSize(width: 128, height: 128))
+            if let frame = pet?.builtInGlyphFrame {
+                icon.addRepresentation(NSBitmapImageRep(cgImage: frame))
+            }
         }
         NSApp.orderFrontStandardAboutPanel(options: [
             .applicationName: "Kairo",

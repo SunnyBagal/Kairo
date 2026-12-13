@@ -62,6 +62,26 @@ It does not rewrite the sprites. `iconutil` comes with macOS.
 scripts/art/.venv/bin/python scripts/art/make_icon.py
 ```
 
+## App icon (kraken)
+
+The app icon is a black kraken on a yellow macOS tile, traced from a reference image Sunny chose (2026-12-09).
+`scripts/make-app` copies `scripts/art/icons/Kairo.icns` into the app and sets `CFBundleIconFile`. The dragon's
+`AppIcon.icns` above is not used by the app.
+
+- `trace_silhouette.py SOURCE.png scripts/art/icons/kraken-outline.json` traces the silhouette into smooth
+  outlines. It upscales the source 4x, blurs it a little, and runs sub-pixel marching squares. The source image is
+  not in the repo.
+- `make_kraken_icon.py` turns the outline into:
+  - `icons/kraken.svg`: the silhouette, in the source's frame;
+  - `icons/kairo-kraken-icon.svg`: the icon, 1024 with the tile at 824, radius 185;
+  - `icons/kairo-kraken-icon.png`: the icon at 1024, transparent outside the tile;
+  - `icons/Kairo.icns`.
+  Both the SVG and the raster are drawn from the same Bezier curves.
+
+```sh
+scripts/art/.venv/bin/python scripts/art/make_kraken_icon.py
+```
+
 ## Personal skins
 
 Create `sprite-atlas.json` in `~/Library/Application Support/Kairo/` and restart the app. `KAIRO_HOME` overrides that folder. `AGENTPET_HOME` still does, for one release. `image` accepts an absolute path, a `~` path, or a path relative to the descriptor. Grid rows and columns are zero-based, starting at the top left. Each state's `frames` lists the columns to play in order. A valid atlas takes priority over the bundled art.

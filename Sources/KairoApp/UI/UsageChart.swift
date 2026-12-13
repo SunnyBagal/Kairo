@@ -48,14 +48,18 @@ enum ChartFormat {
     static func format(_ v: Double, _ m: ChartMetric) -> String { m == .cost ? money(v) : tokens(v) + " tokens" }
 }
 
-/// 30 bars, accent colour, max label top-right, hover caption "Tue 2 Dec · 1.2M tokens".
+/// The daily peak gives way to the date and value under the pointer.
 struct DailyBarChart: View {
     let days: [DayPoint]
-    let metric: ChartMetric
+    @Binding var metric: ChartMetric
     let accent: Color
     @State private var hovered: String?
 
-    private var hasCost: Bool { days.contains { $0.costUSD != nil && !$0.missing } }
+    private var emptyCaption: String {
+        if metric == .tokens { return "No tokens recorded in the last 30 days" }
+        if days.contains(where: ChartFormat.isTokensOnly) { return "No pricing available for this usage" }
+        return "No cost recorded in the last 30 days"
+    }
 
     var body: some View {
         let pts = days.compactMap { p in ChartFormat.date(p.date).map { (p, $0) } }
@@ -65,20 +69,25 @@ struct DailyBarChart: View {
                 if let h = hovered, let p = days.first(where: { $0.date == h }), let d = ChartFormat.date(h) {
                     Text(d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated)))
                     Text("·").foregroundStyle(.tertiary)
-                    Text(caption(p))
+                    Text(caption(p)).lineLimit(1).help(caption(p))
                 } else {
-                    Text("Last 30 days").foregroundStyle(.secondary)
+                    Text("Daily peak").foregroundStyle(.secondary)
+                    Text(maxV > 0 ? ChartFormat.format(maxV, metric) : "–")
                 }
-                Spacer()
-                Text(maxV > 0 ? "max " + ChartFormat.format(maxV, metric) : "")
-                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Picker("Chart", selection: $metric) {
+                    ForEach(ChartMetric.allCases) { Text($0.title).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden().controlSize(.small).frame(width: 116)
+                .help("Show the last 30 days in tokens or cost")
             }
-            .font(.system(size: 10).monospacedDigit())
+            .font(.system(size: 11).monospacedDigit())
+            .onChange(of: metric) { hovered = nil }
 
-            if metric == .cost && !hasCost {
-                Text("No cost data for these days (tokens only).")
+            if maxV == 0 {
+                Text(emptyCaption)
                     .font(.system(size: 10)).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, minHeight: 70, alignment: .center)
+                    .frame(maxWidth: .infinity, minHeight: 76, alignment: .center)
             } else {
                 Chart(pts, id: \.0.date) { p, date in
                     if metric == .cost && ChartFormat.isTokensOnly(p) {
@@ -98,10 +107,14 @@ struct DailyBarChart: View {
                     AxisMarks(values: [pts.first?.1, pts.last?.1].compactMap { $0 }) { v in
                         AxisValueLabel(format: .dateTime.day().month(.abbreviated),
                                        anchor: v.index == 0 ? .topLeading : .topTrailing)
-                            .font(.system(size: 8))
+                            .font(.system(size: 10))
                     }
                 }
-                .chartYAxis(.hidden)
+                .chartYAxis {
+                    AxisMarks(values: [0.0, maxV / 2, maxV]) { _ in
+                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [3, 3]))
+                    }
+                }
                 .chartOverlay { proxy in
                     GeometryReader { geo in
                         Rectangle().fill(.clear).contentShape(Rectangle())

@@ -10,6 +10,8 @@ public struct PanelModel: Codable, Sendable, Equatable {
     public var overview: [OverviewRow]
     public var providers: [ProviderPage]
     public var calendar: CalendarTab?
+    /// v0.2.3.
+    public var pomodoro: PomodoroTab? = nil
 }
 
 public struct PanelTab: Codable, Sendable, Equatable, Identifiable {
@@ -18,10 +20,18 @@ public struct PanelTab: Codable, Sendable, Equatable, Identifiable {
     public var title: String
     /// One or two letters for a letter badge (never a company logo).
     public var badge: String
-    /// SF Symbol for the non-provider tabs ("square.grid.2x2", "calendar"); nil for providers (letter badge).
+    /// SF Symbol for the tab. Providers: an original symbol (ProviderStyle.symbol), never a company logo; nil = letter badge.
     public var symbol: String?
     /// Accent colour, "#RRGGBB". Our own palette.
     public var accent: String
+
+    public init(id: String, title: String, badge: String, symbol: String?, accent: String) {
+        self.id = id
+        self.title = title
+        self.badge = badge
+        self.symbol = symbol
+        self.accent = accent
+    }
 }
 
 public struct ProviderPage: Codable, Sendable, Equatable, Identifiable {
@@ -174,6 +184,28 @@ public struct CalendarTab: Codable, Sendable, Equatable {
     public var today: [CalendarItem]
     /// Next 7 days after today, grouped by day (days without events are left out).
     public var nextDays: [CalendarDay]
+    /// true on socket replies, where the events were removed (see `redactedForSocket`).
+    public var eventsRedacted: Bool? = nil
+
+    /// v0.2.3: the tab without any event (no titles, times or per-day items), for the local socket. The month
+    /// grid keeps its dates. Same reason as `CalendarStatus.redactedForSocket`.
+    public func redactedForSocket() -> CalendarTab {
+        var t = self
+        t.today = []
+        t.nextDays = []
+        if var grid = t.month {
+            grid.weeks = grid.weeks.map { week in
+                week.map { day in
+                    guard var d = day else { return nil }
+                    d.items = []
+                    return d
+                }
+            }
+            t.month = grid
+        }
+        t.eventsRedacted = true
+        return t
+    }
 }
 
 public struct MonthGrid: Codable, Sendable, Equatable {
